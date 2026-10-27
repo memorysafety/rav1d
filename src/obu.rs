@@ -356,13 +356,13 @@ fn parse_seq_hdr(
     let trc;
     let mtrx;
     if color_description_present {
-        pri = gb.get_bits(8).try_into().unwrap_or_default();
-        trc = gb.get_bits(8).try_into().unwrap_or_default();
-        mtrx = gb.get_bits(8).try_into().unwrap_or_default();
+        pri = Rav1dColorPrimaries(gb.get_bits(8) as u8);
+        trc = Rav1dTransferCharacteristics(gb.get_bits(8) as u8);
+        mtrx = Rav1dMatrixCoefficients(gb.get_bits(8) as u8);
     } else {
-        pri = Default::default();
-        trc = Default::default();
-        mtrx = Default::default();
+        pri = Rav1dColorPrimaries::UNKNOWN;
+        trc = Rav1dTransferCharacteristics::UNKNOWN;
+        mtrx = Rav1dMatrixCoefficients::UNKNOWN;
     }
     let full_color_range;
     let layout;
@@ -377,7 +377,7 @@ fn parse_seq_hdr(
         chr = Rav1dChromaSamplePosition::Unknown;
     } else if pri == Rav1dColorPrimaries::BT709
         && trc == Rav1dTransferCharacteristics::SRGB
-        && mtrx == Rav1dMatrixCoefficients::Identity
+        && mtrx == Rav1dMatrixCoefficients::IDENTITY
     {
         layout = Rav1dPixelLayout::I444;
         full_color_range = true;
@@ -438,7 +438,7 @@ fn parse_seq_hdr(
     }
     let color_range = Rav1dColorRange::from_is_full(full_color_range);
     if strict_std_compliance
-        && mtrx == Rav1dMatrixCoefficients::Identity
+        && mtrx == Rav1dMatrixCoefficients::IDENTITY
         && layout != Rav1dPixelLayout::I444
     {
         return Err(Rav1dError::InvalidArgument);
@@ -470,7 +470,7 @@ fn parse_seq_hdr(
         mtrx,
         chr,
         hbd,
-        color_range,
+        color_range: color_range.to_dav1d(),
         num_operating_points,
         operating_points,
         still_picture,
@@ -510,7 +510,7 @@ fn parse_seq_hdr(
         ss_hor,
         ss_ver,
         monochrome,
-        color_description_present,
+        color_description_present: color_description_present as u8,
         separate_uv_delta_q,
         film_grain_present,
         operating_parameter_info,
@@ -2479,7 +2479,7 @@ fn parse_obus(
                     state.content_light.clone(),
                     state.mastering_display.clone(),
                     // Must be moved from the context to the frame.
-                    Rav1dITUTT35::to_immut(mem::take(&mut state.itut_t35)),
+                    Rav1dITUTT35::vec_to_immut(mem::take(&mut state.itut_t35)),
                     props.clone(),
                 );
                 state.event_flags |= state.refs[frame_hdr.existing_frame_idx as usize]
@@ -2539,7 +2539,7 @@ fn parse_obus(
                     state.content_light.clone(),
                     state.mastering_display.clone(),
                     // Must be moved from the context to the frame.
-                    Rav1dITUTT35::to_immut(mem::take(&mut state.itut_t35)),
+                    Rav1dITUTT35::vec_to_immut(mem::take(&mut state.itut_t35)),
                     props.clone(),
                 );
             }
@@ -2624,4 +2624,31 @@ pub(crate) fn rav1d_parse_obus(
             );
         })
         .map(|_| gb.len())
+}
+
+#[test]
+fn seq_hdr_keeps_reserved_color_values() {
+    use av_data::pixel;
+
+    // A sequence header OBU for a reduced still picture
+    // with `color_primaries = 3`, `transfer_characteristics = 0` and `matrix_coefficients = 255`,
+    // which are all reserved values.
+    let obu = [
+        0x0a, 0x09, 0x18, 0x0c, 0xff, 0xc0, 0x20, 0x60, 0x1f, 0xe0, 0x80,
+    ];
+    let seq_hdr = rav1d_parse_sequence_header(&obu).unwrap();
+    assert_eq!(seq_hdr.color_description_present, 1);
+    assert_eq!((seq_hdr.pri.0, seq_hdr.trc.0, seq_hdr.mtrx.0), (3, 0, 255));
+    let dav1d = &seq_hdr.dav1d;
+    assert_eq!((dav1d.pri, dav1d.trc, dav1d.mtrx), (3, 0, 255));
+    let rav1d = Rav1dSequenceHeader::from(seq_hdr.dav1d.clone());
+    assert_eq!((rav1d.pri.0, rav1d.trc.0, rav1d.mtrx.0), (3, 0, 255));
+
+    // Reserved values still convert to `av_data` types.
+    let pri = pixel::ColorPrimaries::from(seq_hdr.pri);
+    assert_eq!(pri, pixel::ColorPrimaries::Unspecified);
+    let trc = pixel::TransferCharacteristic::from(seq_hdr.trc);
+    assert_eq!(trc, pixel::TransferCharacteristic::Unspecified);
+    let mtrx = pixel::MatrixCoefficients::from(seq_hdr.mtrx);
+    assert_eq!(mtrx, pixel::MatrixCoefficients::Unspecified);
 }
