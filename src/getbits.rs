@@ -187,7 +187,7 @@ impl<'a> GetBits<'a> {
 
     #[inline]
     pub const fn pos(&self) -> usize {
-        self.index * u8::BITS as usize - self.bits_left as usize
+        (self.index * u8::BITS as usize).wrapping_sub(self.bits_left as usize)
     }
 
     pub const fn byte_pos(&self) -> usize {
