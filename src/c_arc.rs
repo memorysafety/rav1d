@@ -8,7 +8,7 @@ use std::slice::SliceIndex;
 use std::sync::Arc;
 
 use crate::c_box::CRef;
-use crate::error::Rav1dResult;
+use crate::error::{Rav1dError, Rav1dResult};
 
 pub fn arc_into_raw<T: ?Sized>(arc: Arc<T>) -> NonNull<T> {
     let raw = Arc::into_raw(arc).cast_mut();
@@ -273,7 +273,11 @@ where
     T: Default + 'static,
 {
     pub fn zeroed_slice(size: usize) -> Rav1dResult<Self> {
-        let owned_slice = (0..size).map(|_| Default::default()).collect::<Box<[_]>>(); // TODO fallible allocation
-        Self::wrap(CRef::Box(owned_slice))
+        let mut owned_slice = Vec::new();
+        owned_slice
+            .try_reserve_exact(size)
+            .map_err(|_| Rav1dError::OutOfMemory)?;
+        owned_slice.resize_with(size, Default::default);
+        Self::wrap(CRef::Box(owned_slice.into_boxed_slice()))
     }
 }
