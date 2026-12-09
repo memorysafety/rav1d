@@ -143,8 +143,10 @@ pub mod rust_api;
 mod scan;
 /// The `rav1d::src::*` paths from 1.1.0, before these items moved to the crate root.
 ///
-/// `#[deprecated]` doesn't warn at use sites of a module or re-export,
-/// but it still marks these paths as deprecated in rustdoc and IDEs.
+/// `#[deprecated]` marks these paths as deprecated in rustdoc and IDEs.
+/// `rustc` only warns where a `use` imports or globs `src` or `src::lib` themselves,
+/// e.g. `use rav1d::src::lib::*`, and not where a path goes through them to an item,
+/// e.g. `rav1d::src::lib::dav1d_open` or `use rav1d::src::cpu::CpuFlags`.
 #[deprecated(since = "1.1.1", note = "use the items at the crate root instead")]
 pub mod src {
     pub use crate::{align, cpu, send_sync_non_null};
