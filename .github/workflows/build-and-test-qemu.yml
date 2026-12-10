@@ -40,11 +40,13 @@ jobs:
     runs-on: ubuntu-22.04
     name: test on ${{ matrix.target }}
     steps:
+      - name: refresh apt package lists
+        run: sudo apt-get update
       - name: install prerequisites
         uses: awalsh128/cache-apt-pkgs-action@latest
         with:
           packages: ${{ matrix.packages }} qemu-user-static meson nasm
-          version: 3.0 # version of cache to load
+          version: 4.0 # version of cache to load
       - name: git checkout
         uses: actions/checkout@v4
         with:
