@@ -88,12 +88,14 @@ cfg_if! {
         pub type CpuMask = c_uint;
 
         const ALLOWED_CPU_MASKS: &str = ", 'sse2', 'ssse3', 'sse41', 'avx2' or 'avx512icl'";
-    } else if #[cfg(any(target_arch = "arm", target_arch = "aarch64"))] {
-        const ALLOWED_CPU_MASKS: &str = " or 'neon'";
+    } else if #[cfg(target_arch = "aarch64")] {
+        const ALLOWED_CPU_MASKS: &str = ", 'neon', 'dotprod', 'i8mm', 'sve', 'sve2' or 'none'";
+    } else if #[cfg(target_arch = "arm")] {
+        const ALLOWED_CPU_MASKS: &str = ", 'neon', 'dotprod', 'i8mm' or 'none'";
     } else if #[cfg(any(target_arch = "riscv32", target_arch = "riscv64"))] {
         const ALLOWED_CPU_MASKS: &str = " or 'rvv'";
     } else {
-        const ALLOWED_CPU_MASKS: &str = "not yet implemented for this architecture";
+        const ALLOWED_CPU_MASKS: &str = "";
     }
 }
 pub type Arg = c_uint;
@@ -332,7 +334,7 @@ fn usage(app: &str, reason: Option<&str>) {
  --strict $num:        whether to abort decoding on standard compliance violations
                        that don't affect bitstream decoding (default: 1)
  --verify $md5:        verify decoded md5. implies --muxer md5, no output
- --cpumask $mask:      restrict permitted CPU instruction sets (0, {}; default: -1)
+ --cpumask $mask:      restrict permitted CPU instruction sets (0{}; default: -1)
  --negstride:          use negative picture strides
                        this is mostly meant as a developer option
  --outputinvisible $num: whether to output invisible (alt-ref) frames (default: 0)
@@ -429,116 +431,52 @@ unsafe fn parse_optional_fraction(
     return 1 as c_int;
 }
 
-// TODO: add other architectures supported by dav1d
-cfg_if! {
-    if #[cfg(any(target_arch = "arm"))] {
-        static mut CPU_MASK_TBL: [EnumParseTable; 3] = [
-            {
-                EnumParseTable {
-                    str_0: b"neon\0" as *const u8 as *const c_char,
-                    val: CpuFlags::NEON.bits() as c_int,
-                }
-            },
-            {
-                EnumParseTable {
-                    str_0: b"dotprod\0" as *const u8 as *const c_char,
-                    val: CpuFlags::DOTPROD.bits() as c_int,
-                }
-            },
-            {
-                EnumParseTable {
-                    str_0: b"i8mm\0" as *const u8 as *const c_char,
-                    val: CpuFlags::I8MM.bits() as c_int,
-                }
-            },
-        ];
-    } else if #[cfg(any(target_arch = "aarch64"))] {
-        static mut CPU_MASK_TBL: [EnumParseTable; 5] = [
-            {
-                EnumParseTable {
-                    str_0: b"neon\0" as *const u8 as *const c_char,
-                    val: CpuFlags::NEON.bits() as c_int,
-                }
-            },
-            {
-                EnumParseTable {
-                    str_0: b"dotprod\0" as *const u8 as *const c_char,
-                    val: CpuFlags::DOTPROD.bits() as c_int,
-                }
-            },
-            {
-                EnumParseTable {
-                    str_0: b"i8mm\0" as *const u8 as *const c_char,
-                    val: CpuFlags::I8MM.bits() as c_int,
-                }
-            },
-            {
-                EnumParseTable {
-                    str_0: b"sve\0" as *const u8 as *const c_char,
-                    val: CpuFlags::SVE.bits() as c_int,
-                }
-            },
-            {
-                EnumParseTable {
-                    str_0: b"sve2\0" as *const u8 as *const c_char,
-                    val: CpuFlags::SVE2.bits() as c_int,
-                }
-            },
-        ];
-    } else if #[cfg(any(target_arch = "x86", target_arch = "x86_64"))] {
-        static mut CPU_MASK_TBL: [EnumParseTable; 6] = [
-            {
-                EnumParseTable {
-                    str_0: b"sse2\0" as *const u8 as *const c_char,
-                    val: X86_CPU_MASK_SSE2 as c_int,
-                }
-            },
-            {
-                EnumParseTable {
-                    str_0: b"ssse3\0" as *const u8 as *const c_char,
-                    val: X86_CPU_MASK_SSSE3 as c_int,
-                }
-            },
-            {
-                EnumParseTable {
-                    str_0: b"sse41\0" as *const u8 as *const c_char,
-                    val: X86_CPU_MASK_SSE41 as c_int,
-                }
-            },
-            {
-                EnumParseTable {
-                    str_0: b"avx2\0" as *const u8 as *const c_char,
-                    val: X86_CPU_MASK_AVX2 as c_int,
-                }
-            },
-            {
-                EnumParseTable {
-                    str_0: b"avx512icl\0" as *const u8 as *const c_char,
-                    val: X86_CPU_MASK_AVX512ICL as c_int,
-                }
-            },
-            {
-                EnumParseTable {
-                    str_0: b"none\0" as *const u8 as *const c_char,
-                    val: 0 as c_int,
-                }
-            },
-        ];
-    } else if #[cfg(any(target_arch = "riscv64", target_arch = "riscv32"))] {
-        static mut CPU_MASK_TBL: [EnumParseTable; 1] = [
-            {
-                EnumParseTable {
-                    str_0: b"rvv\0" as *const u8 as *const c_char,
-                    val: CpuFlags::V.bits() as c_int,
-                }
-            },
-        ];
-    } else {
-        static mut CPU_MASK_TBL: [EnumParseTable; 0] = [];
+const fn cpu_mask(name: &'static CStr, mask: c_uint) -> EnumParseTable {
+    EnumParseTable {
+        str_0: name.as_ptr(),
+        val: mask as c_int,
     }
 }
 
-static mut INLOOP_FILTERS_TBL: [EnumParseTable; 8] = [
+cfg_if! {
+    if #[cfg(any(target_arch = "arm", target_arch = "aarch64"))] {
+        const NEON: c_uint = CpuFlags::NEON.bits();
+        const DOTPROD: c_uint = CpuFlags::DOTPROD.bits() | NEON;
+        const I8MM: c_uint = CpuFlags::I8MM.bits() | DOTPROD;
+
+        // SVE implies neither DotProd nor I8MM. SVE2 also implies DotProd.
+        #[cfg(target_arch = "aarch64")]
+        const SVE: c_uint = CpuFlags::SVE.bits() | NEON;
+        #[cfg(target_arch = "aarch64")]
+        const SVE2: c_uint = CpuFlags::SVE2.bits() | SVE | DOTPROD;
+
+        const CPU_MASK_TBL: &[EnumParseTable] = &[
+            cpu_mask(c"neon", NEON),
+            cpu_mask(c"dotprod", DOTPROD),
+            cpu_mask(c"i8mm", I8MM),
+            #[cfg(target_arch = "aarch64")]
+            cpu_mask(c"sve", SVE),
+            #[cfg(target_arch = "aarch64")]
+            cpu_mask(c"sve2", SVE2),
+            cpu_mask(c"none", 0),
+        ];
+    } else if #[cfg(any(target_arch = "x86", target_arch = "x86_64"))] {
+        const CPU_MASK_TBL: &[EnumParseTable] = &[
+            cpu_mask(c"sse2", X86_CPU_MASK_SSE2),
+            cpu_mask(c"ssse3", X86_CPU_MASK_SSSE3),
+            cpu_mask(c"sse41", X86_CPU_MASK_SSE41),
+            cpu_mask(c"avx2", X86_CPU_MASK_AVX2),
+            cpu_mask(c"avx512icl", X86_CPU_MASK_AVX512ICL),
+            cpu_mask(c"none", 0),
+        ];
+    } else if #[cfg(any(target_arch = "riscv64", target_arch = "riscv32"))] {
+        const CPU_MASK_TBL: &[EnumParseTable] = &[cpu_mask(c"rvv", CpuFlags::V.bits())];
+    } else {
+        const CPU_MASK_TBL: &[EnumParseTable] = &[];
+    }
+}
+
+const INLOOP_FILTERS_TBL: [EnumParseTable; 8] = [
     {
         EnumParseTable {
             str_0: b"none\0" as *const u8 as *const c_char,
@@ -589,7 +527,7 @@ static mut INLOOP_FILTERS_TBL: [EnumParseTable; 8] = [
     },
 ];
 
-static mut DECODE_FRAME_TYPE_TBL: [EnumParseTable; 4] = [
+const DECODE_FRAME_TYPE_TBL: [EnumParseTable; 4] = [
     {
         EnumParseTable {
             str_0: b"all\0" as *const u8 as *const c_char,
@@ -617,37 +555,34 @@ static mut DECODE_FRAME_TYPE_TBL: [EnumParseTable; 4] = [
 ];
 
 unsafe fn parse_enum(
-    optarg_0: *mut c_char,
-    tbl: *const EnumParseTable,
-    tbl_sz: c_int,
+    optarg_0: *const c_char,
+    tbl: &[EnumParseTable],
     option: c_int,
     app: *const c_char,
 ) -> c_uint {
     let mut str: [c_char; 1024] = [0; 1024];
     strcpy(str.as_mut_ptr(), b"any of \0" as *const u8 as *const c_char);
-    let mut n = 0;
-    while n < tbl_sz {
-        if strcmp((*tbl.offset(n as isize)).str_0, optarg_0) == 0 {
-            return (*tbl.offset(n as isize)).val as c_uint;
+    for (n, entry) in tbl.iter().enumerate() {
+        if strcmp(entry.str_0, optarg_0) == 0 {
+            return entry.val as c_uint;
         }
         if n != 0 {
-            if n < tbl_sz - 1 {
+            if n < tbl.len() - 1 {
                 strcat(str.as_mut_ptr(), b", \0" as *const u8 as *const c_char);
             } else {
                 strcat(str.as_mut_ptr(), b" or \0" as *const u8 as *const c_char);
             }
         }
-        strcat(str.as_mut_ptr(), (*tbl.offset(n as isize)).str_0);
-        n += 1;
+        strcat(str.as_mut_ptr(), entry.str_0);
     }
     let mut end: *mut c_char = 0 as *mut c_char;
     let res: c_uint;
     if strncmp(optarg_0, b"0x\0" as *const u8 as *const c_char, 2) == 0 {
-        res = strtoul(&mut *optarg_0.offset(2), &mut end, 16 as c_int) as c_uint;
+        res = strtoul(optarg_0.add(2), &mut end, 16 as c_int) as c_uint;
     } else {
         res = strtoul(optarg_0, &mut end, 0 as c_int) as c_uint;
     }
-    if *end as c_int != 0 || end == optarg_0 {
+    if *end as c_int != 0 || end.cast_const() == optarg_0 {
         strcat(
             str.as_mut_ptr(),
             b", a hexadecimal (starting with 0x), or an integer\0" as *const u8 as *const c_char,
@@ -794,10 +729,7 @@ pub unsafe fn parse(
             269 => {
                 dav1d_set_cpu_flags_mask(parse_enum(
                     optarg,
-                    CPU_MASK_TBL.as_ptr(),
-                    (::core::mem::size_of::<[EnumParseTable; 6]>() as c_ulong)
-                        .wrapping_div(::core::mem::size_of::<EnumParseTable>() as c_ulong)
-                        as c_int,
+                    CPU_MASK_TBL,
                     ARG_CPU_MASK as c_int,
                     *argv.offset(0),
                 ));
@@ -813,10 +745,7 @@ pub unsafe fn parse(
             272 => {
                 (*lib_settings).inloop_filters = parse_enum(
                     optarg,
-                    INLOOP_FILTERS_TBL.as_ptr(),
-                    (::core::mem::size_of::<[EnumParseTable; 8]>() as c_ulong)
-                        .wrapping_div(::core::mem::size_of::<EnumParseTable>() as c_ulong)
-                        as c_int,
+                    &INLOOP_FILTERS_TBL,
                     ARG_INLOOP_FILTERS as c_int,
                     *argv.offset(0),
                 ) as Dav1dInloopFilterType;
@@ -824,10 +753,7 @@ pub unsafe fn parse(
             273 => {
                 (*lib_settings).decode_frame_type = parse_enum(
                     optarg,
-                    DECODE_FRAME_TYPE_TBL.as_ptr(),
-                    (::core::mem::size_of::<[EnumParseTable; 4]>() as c_ulong)
-                        .wrapping_div(::core::mem::size_of::<EnumParseTable>() as c_ulong)
-                        as c_int,
+                    &DECODE_FRAME_TYPE_TBL,
                     ARG_DECODE_FRAME_TYPE as c_int,
                     *argv.offset(0),
                 ) as Dav1dDecodeFrameType;
@@ -904,5 +830,85 @@ pub unsafe fn parse(
         && ((*cli_settings).outputfile).is_null()
     {
         usage(app, Some(&"Output file (-o/--output) is required"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_cpu_mask(arg: &CStr) -> c_uint {
+        // SAFETY: The argument, table entries and program name are valid C strings.
+        unsafe {
+            parse_enum(
+                arg.as_ptr(),
+                CPU_MASK_TBL,
+                ARG_CPU_MASK as c_int,
+                c"dav1d".as_ptr(),
+            )
+        }
+    }
+
+    #[test]
+    fn numeric_cpu_masks_are_literal() {
+        assert_eq!(parse_cpu_mask(c"0"), 0);
+        assert_eq!(parse_cpu_mask(c"2"), 2);
+        assert_eq!(parse_cpu_mask(c"0x10"), 16);
+        assert_eq!(parse_cpu_mask(c"-1"), c_uint::MAX);
+    }
+
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[test]
+    fn x86_cpu_masks_keep_their_values() {
+        assert_eq!(parse_cpu_mask(c"none"), 0);
+        assert_eq!(parse_cpu_mask(c"sse2"), 1);
+        assert_eq!(parse_cpu_mask(c"avx512icl"), 31);
+    }
+
+    #[cfg(any(target_arch = "arm", target_arch = "aarch64"))]
+    #[test]
+    fn arm_cpu_masks_include_lower_levels() {
+        assert_eq!(parse_cpu_mask(c"none"), 0);
+        assert_eq!(parse_cpu_mask(c"neon"), CpuFlags::NEON.bits());
+        assert_eq!(
+            parse_cpu_mask(c"dotprod"),
+            (CpuFlags::NEON | CpuFlags::DOTPROD).bits()
+        );
+        assert_eq!(
+            parse_cpu_mask(c"i8mm"),
+            (CpuFlags::NEON | CpuFlags::DOTPROD | CpuFlags::I8MM).bits()
+        );
+    }
+
+    #[cfg(any(target_arch = "arm", target_arch = "aarch64"))]
+    #[test]
+    fn arm_help_lists_supported_cpu_masks() {
+        let names = ALLOWED_CPU_MASKS.split('\'').skip(1).step_by(2);
+        let masks = CPU_MASK_TBL.iter().map(|entry| {
+            // SAFETY: cpu_mask stores pointers to static C strings.
+            unsafe { CStr::from_ptr(entry.str_0) }.to_str().unwrap()
+        });
+        assert!(names.eq(masks));
+        assert_eq!(
+            ALLOWED_CPU_MASKS.contains("'sve'"),
+            cfg!(target_arch = "aarch64")
+        );
+        assert_eq!(
+            ALLOWED_CPU_MASKS.contains("'sve2'"),
+            cfg!(target_arch = "aarch64")
+        );
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn sve_cpu_masks_exclude_i8mm() {
+        assert_eq!(
+            parse_cpu_mask(c"sve"),
+            (CpuFlags::NEON | CpuFlags::SVE).bits()
+        );
+        assert_eq!(
+            parse_cpu_mask(c"sve2"),
+            (CpuFlags::NEON | CpuFlags::DOTPROD | CpuFlags::SVE | CpuFlags::SVE2).bits()
+        );
     }
 }
