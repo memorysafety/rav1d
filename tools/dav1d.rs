@@ -18,7 +18,8 @@ mod dav1d_cli_parse;
 
 use std::ffi::{c_char, c_double, c_int, c_uint, c_ulonglong, c_void};
 use std::ptr::NonNull;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use libc::{
     calloc, fclose, fflush, fileno, fopen, fprintf, fputs, free, isatty, memset, ptrdiff_t, strcpy,
@@ -75,8 +76,16 @@ unsafe fn get_time_nanos() -> u64 {
         .wrapping_add(ts.tv_nsec as c_ulonglong) as u64;
 }
 
-unsafe fn sleep_nanos(d: u64) {
-    std::thread::sleep(Duration::from_nanos(d));
+fn sleep_nanos(d: u64) {
+    // Rust retries interrupted sleeps. Keep long realtime delays interruptible
+    // even when a decoder worker receives the signal.
+    let start = Instant::now();
+    let delay = Duration::from_nanos(d);
+    let mut remaining = delay;
+    while !remaining.is_zero() && !TERMINATE.load(Ordering::Relaxed) {
+        std::thread::sleep(remaining.min(Duration::from_millis(100)));
+        remaining = delay.saturating_sub(start.elapsed());
+    }
 }
 
 unsafe fn synchronize(
@@ -236,6 +245,35 @@ unsafe extern "C" fn picture_alloc(
 unsafe extern "C" fn picture_release(p: *mut Dav1dPicture, _: Option<SendSyncNonNull<c_void>>) {
     if let Some(data) = (*p).allocator_data {
         free(data.as_ptr().as_ptr());
+    }
+}
+
+static TERMINATE: AtomicBool = AtomicBool::new(false);
+
+fn install_signal_handlers() {
+    extern "C" fn handle_signal(_: c_int) {
+        // Leave the current frame and all cleanup to the main thread.
+        TERMINATE.store(true, Ordering::Relaxed);
+    }
+
+    let handler = handle_signal as *const () as libc::sighandler_t;
+    // SAFETY: The handler has the C signal ABI and only performs a lock-free
+    // atomic store. No other state is published, so relaxed ordering suffices.
+    #[cfg(unix)]
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = handler;
+        // A second delivery of the same signal should terminate immediately.
+        // Restart blocked writes so a pipe reader can drain the whole frame.
+        action.sa_flags = libc::SA_RESETHAND | libc::SA_RESTART;
+        libc::sigemptyset(&mut action.sa_mask);
+        libc::sigaction(libc::SIGINT, &action, std::ptr::null_mut());
+        libc::sigaction(libc::SIGTERM, &action, std::ptr::null_mut());
+    }
+    #[cfg(not(unix))]
+    unsafe {
+        libc::signal(libc::SIGINT, handler);
+        libc::signal(libc::SIGTERM, handler);
     }
 }
 
@@ -468,7 +506,12 @@ unsafe fn main_0(argc: c_int, argv: *const *mut c_char) -> c_int {
         nspf = (1000000000.0f64 / cli_settings.realtime_fps) as u64;
     }
     tfirst = get_time_nanos();
+    install_signal_handlers();
     loop {
+        if TERMINATE.load(Ordering::Relaxed) {
+            res = 1;
+            break;
+        }
         memset(
             &mut p as *mut Dav1dPicture as *mut c_void,
             0 as c_int,
@@ -540,6 +583,11 @@ unsafe fn main_0(argc: c_int, argv: *const *mut c_char) -> c_int {
         if cli_settings.limit != 0 && n_out == cli_settings.limit {
             break;
         }
+        // Avoid starting a potentially blocking read after an interruption.
+        if TERMINATE.load(Ordering::Relaxed) {
+            res = 1;
+            break;
+        }
         if !(data.sz > 0 || input_read(in_0, &mut data) == 0) {
             break;
         }
@@ -549,6 +597,10 @@ unsafe fn main_0(argc: c_int, argv: *const *mut c_char) -> c_int {
     }
     if res == 0 {
         while cli_settings.limit == 0 || n_out < cli_settings.limit {
+            if TERMINATE.load(Ordering::Relaxed) {
+                res = 1;
+                break;
+            }
             res = dav1d_get_picture(c, NonNull::new(&mut p)).0;
             if res < 0 {
                 if res != -EAGAIN {
