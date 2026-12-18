@@ -47,7 +47,7 @@ pub struct Dav1dPictureParameters {
 // TODO(kkysen) Eventually the [`impl Default`] might not be needed.
 #[derive(Clone, Default)]
 #[repr(C)]
-pub struct Rav1dPictureParameters {
+pub(crate) struct Rav1dPictureParameters {
     pub w: c_int,
     pub h: c_int,
     pub layout: Rav1dPixelLayout,
@@ -174,7 +174,7 @@ impl Rav1dPictureDataComponentInner {
 
     /// # Safety
     ///
-    /// As opposed to [`Self::new`], this is safe because `buf` is a `&mut` and thus unique,
+    /// As opposed to `Self::new`, this is safe because `buf` is a `&mut` and thus unique,
     /// so it is sound to further subdivide it into disjoint `&mut`s.
     pub fn wrap_buf<BD: BitDepth>(buf: &mut [BD::Pixel], stride: usize) -> Self {
         let buf = AsBytes::as_bytes_mut(buf);
@@ -270,13 +270,13 @@ impl Rav1dPictureDataComponent {
         }
     }
 
-    /// Strided ptr to [`BitDepth::Pixel`]s.
+    /// Strided ptr to `BD::Pixel`s.
     pub fn as_strided_mut_ptr<BD: BitDepth>(&self) -> *mut BD::Pixel {
         // SAFETY: Transmutation is safe because we verify this with `zerocopy` in `Self::slice`.
         self.as_strided_byte_mut_ptr().cast()
     }
 
-    /// Strided ptr to [`BitDepth::Pixel`]s.
+    /// Strided ptr to `BD::Pixel`s.
     pub fn as_strided_ptr<BD: BitDepth>(&self) -> *const BD::Pixel {
         self.as_strided_mut_ptr::<BD>().cast_const()
     }
@@ -341,7 +341,7 @@ impl Rav1dPictureDataComponent {
 }
 
 pub type Rav1dPictureDataComponentOffset<'a> = WithOffset<&'a Rav1dPictureDataComponent>;
-pub type FFISafeRav1dPictureDataComponentOffset<'a> =
+pub(crate) type FFISafeRav1dPictureDataComponentOffset<'a> =
     WithOffset<*const FFISafe<'a, Rav1dPictureDataComponent>>;
 
 impl<'a> Rav1dPictureDataComponentOffset<'a> {
@@ -404,7 +404,7 @@ impl Drop for Rav1dPictureData {
 // on [`Rav1dPictureParameters`] and [`Rav1dPixelLayout`].
 #[derive(Clone, Default)]
 #[repr(C)]
-pub struct Rav1dPicture {
+pub(crate) struct Rav1dPicture {
     pub seq_hdr: Option<Arc<DRav1d<Rav1dSequenceHeader, Dav1dSequenceHeader>>>,
     pub frame_hdr: Option<Arc<DRav1d<Rav1dFrameHeader, Dav1dFrameHeader>>>,
     pub data: Option<Arc<Rav1dPictureData>>,
@@ -648,7 +648,7 @@ pub struct Dav1dPicAllocator {
     ///
     /// * `cookie`: Custom pointer passed to all calls.
     ///
-    /// [`dav1d_get_picture`]: crate::lib::dav1d_get_picture
+    /// [`dav1d_get_picture`]: crate::dav1d_get_picture
     /// [`alloc_picture_callback`]: Self::alloc_picture_callback
     pub release_picture_callback: Option<
         unsafe extern "C" fn(pic: *mut Dav1dPicture, cookie: Option<SendSyncNonNull<c_void>>) -> (),
@@ -657,7 +657,7 @@ pub struct Dav1dPicAllocator {
 
 #[derive(Clone)]
 #[repr(C)]
-pub struct Rav1dPicAllocator {
+pub(crate) struct Rav1dPicAllocator {
     /// See [`Dav1dPicAllocator::cookie`].
     ///
     /// # Safety
