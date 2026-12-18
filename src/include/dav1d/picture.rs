@@ -47,7 +47,7 @@ pub struct Dav1dPictureParameters {
 // TODO(kkysen) Eventually the [`impl Default`] might not be needed.
 #[derive(Clone, Default)]
 #[repr(C)]
-pub struct Rav1dPictureParameters {
+pub(crate) struct Rav1dPictureParameters {
     pub w: c_int,
     pub h: c_int,
     pub layout: Rav1dPixelLayout,
@@ -404,7 +404,7 @@ impl Drop for Rav1dPictureData {
 // on [`Rav1dPictureParameters`] and [`Rav1dPixelLayout`].
 #[derive(Clone, Default)]
 #[repr(C)]
-pub struct Rav1dPicture {
+pub(crate) struct Rav1dPicture {
     pub seq_hdr: Option<Arc<DRav1d<Rav1dSequenceHeader, Dav1dSequenceHeader>>>,
     pub frame_hdr: Option<Arc<DRav1d<Rav1dFrameHeader, Dav1dFrameHeader>>>,
     pub data: Option<Arc<Rav1dPictureData>>,
@@ -657,7 +657,7 @@ pub struct Dav1dPicAllocator {
 
 #[derive(Clone)]
 #[repr(C)]
-pub struct Rav1dPicAllocator {
+pub(crate) struct Rav1dPicAllocator {
     /// See [`Dav1dPicAllocator::cookie`].
     ///
     /// # Safety
