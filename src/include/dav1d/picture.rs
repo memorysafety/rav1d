@@ -341,7 +341,7 @@ impl Rav1dPictureDataComponent {
 }
 
 pub type Rav1dPictureDataComponentOffset<'a> = WithOffset<&'a Rav1dPictureDataComponent>;
-pub type FFISafeRav1dPictureDataComponentOffset<'a> =
+pub(crate) type FFISafeRav1dPictureDataComponentOffset<'a> =
     WithOffset<*const FFISafe<'a, Rav1dPictureDataComponent>>;
 
 impl<'a> Rav1dPictureDataComponentOffset<'a> {
