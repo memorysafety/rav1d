@@ -446,6 +446,16 @@ impl Picture {
     pub fn chroma_location(&self) -> Option<pixel::ChromaLocation> {
         self.inner.seq_hdr.as_ref().unwrap().chr.try_into().ok()
     }
+
+    /// Content light level information.
+    pub fn content_light(&self) -> Option<ContentLightLevel> {
+        self.inner.content_light.as_deref().copied()
+    }
+
+    /// Mastering display information.
+    pub fn mastering_display(&self) -> Option<MasteringDisplay> {
+        self.inner.mastering_display.as_deref().copied()
+    }
 }
 
 impl Debug for Picture {
@@ -463,6 +473,8 @@ impl Debug for Picture {
             .field("matrix_coefficients", &self.matrix_coefficients())
             .field("color_range", &self.color_range())
             .field("chroma_location", &self.chroma_location())
+            .field("content_light", &self.content_light())
+            .field("mastering_display", &self.mastering_display())
             .finish()
     }
 }
