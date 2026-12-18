@@ -40,7 +40,8 @@ impl Dav1dLogger {
     /// * the first argument is `cookie`
     /// * the rest of the arguments would be safe to call `printf` with
     ///
-    /// See [`Self::cookie`]'s safety requirements.
+    /// All accesses to `cookie` must be thread-safe (i.e. it must be [`Send`]` + `[`Sync`]).
+    /// The constructors of [`SendSyncNonNull`] ensure this.
     pub const unsafe fn new(
         cookie: Option<SendSyncNonNull<c_void>>,
         callback: Option<Dav1dLoggerCallback>,

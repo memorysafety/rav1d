@@ -174,7 +174,7 @@ impl Rav1dPictureDataComponentInner {
 
     /// # Safety
     ///
-    /// As opposed to [`Self::new`], this is safe because `buf` is a `&mut` and thus unique,
+    /// As opposed to `Self::new`, this is safe because `buf` is a `&mut` and thus unique,
     /// so it is sound to further subdivide it into disjoint `&mut`s.
     pub fn wrap_buf<BD: BitDepth>(buf: &mut [BD::Pixel], stride: usize) -> Self {
         let buf = AsBytes::as_bytes_mut(buf);
@@ -270,13 +270,13 @@ impl Rav1dPictureDataComponent {
         }
     }
 
-    /// Strided ptr to [`BitDepth::Pixel`]s.
+    /// Strided ptr to `BD::Pixel`s.
     pub fn as_strided_mut_ptr<BD: BitDepth>(&self) -> *mut BD::Pixel {
         // SAFETY: Transmutation is safe because we verify this with `zerocopy` in `Self::slice`.
         self.as_strided_byte_mut_ptr().cast()
     }
 
-    /// Strided ptr to [`BitDepth::Pixel`]s.
+    /// Strided ptr to `BD::Pixel`s.
     pub fn as_strided_ptr<BD: BitDepth>(&self) -> *const BD::Pixel {
         self.as_strided_mut_ptr::<BD>().cast_const()
     }
@@ -648,7 +648,7 @@ pub struct Dav1dPicAllocator {
     ///
     /// * `cookie`: Custom pointer passed to all calls.
     ///
-    /// [`dav1d_get_picture`]: crate::lib::dav1d_get_picture
+    /// [`dav1d_get_picture`]: crate::dav1d_get_picture
     /// [`alloc_picture_callback`]: Self::alloc_picture_callback
     pub release_picture_callback: Option<
         unsafe extern "C" fn(pic: *mut Dav1dPicture, cookie: Option<SendSyncNonNull<c_void>>) -> (),
