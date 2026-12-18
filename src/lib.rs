@@ -147,7 +147,7 @@ mod scan;
 /// `rustc` only warns where a `use` imports or globs `src` or `src::lib` themselves,
 /// e.g. `use rav1d::src::lib::*`, and not where a path goes through them to an item,
 /// e.g. `rav1d::src::lib::dav1d_open` or `use rav1d::src::cpu::CpuFlags`.
-#[deprecated(since = "1.1.1", note = "use the items at the crate root instead")]
+#[deprecated(since = "1.2.0", note = "use the items at the crate root instead")]
 pub mod src {
     pub use crate::{align, cpu, send_sync_non_null};
 
