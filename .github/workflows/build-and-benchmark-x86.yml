@@ -4,12 +4,16 @@ on:
     branches:
       - 'main'
   pull_request:
+permissions:
+  contents: read
 jobs:
     benchmark-on-self-hosted-x86-64:
         runs-on: [self-hosted, linux, X64]
         steps:
             - name: git checkout
               uses: actions/checkout@v4
+              with:
+                persist-credentials: false
             - name: install rust toolchain
               id: toolchain
               uses: dtolnay/rust-toolchain@master
