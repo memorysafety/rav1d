@@ -335,7 +335,9 @@ impl BitsPerComponent {
 }
 
 impl Picture {
-    /// Stride in pixels of the `component` for the decoded frame.
+    /// Stride in bytes of the `component` for the decoded frame.
+    ///
+    /// For bit depths above 8, each sample takes 2 bytes, so this is not the stride in samples.
     pub fn stride(&self, component: PlanarImageComponent) -> u32 {
         let s = match component {
             PlanarImageComponent::Y => 0,
@@ -358,16 +360,16 @@ impl Picture {
 
     /// Bit depth of the plane data.
     ///
-    /// This returns 8 or 16 for the underlying integer type used for the plane data.
-    ///
-    /// Check [`Picture::bits_per_component`] for the number of bits that are used.
+    /// This returns the number of bits used per component: 8, 10 or 12.
+    /// Plane data with a bit depth of 8 stores 1 byte per sample;
+    /// higher bit depths store 2 bytes per sample in native endianness.
     pub fn bit_depth(&self) -> usize {
         self.inner.p.bpc.into()
     }
 
     /// Bits used per component of the plane data.
     ///
-    /// Check [`Picture::bit_depth`] for the number of storage bits.
+    /// This is the same value as [`Picture::bit_depth`], read from the sequence header.
     pub fn bits_per_component(&self) -> Option<BitsPerComponent> {
         BitsPerComponent::from_hbd(self.inner.seq_hdr.as_ref().unwrap().hbd).ok()
     }
@@ -446,6 +448,16 @@ impl Picture {
     pub fn chroma_location(&self) -> Option<pixel::ChromaLocation> {
         self.inner.seq_hdr.as_ref().unwrap().chr.try_into().ok()
     }
+
+    /// Content light level information.
+    pub fn content_light(&self) -> Option<ContentLightLevel> {
+        self.inner.content_light.as_deref().copied()
+    }
+
+    /// Mastering display information.
+    pub fn mastering_display(&self) -> Option<MasteringDisplay> {
+        self.inner.mastering_display.as_deref().copied()
+    }
 }
 
 impl Debug for Picture {
@@ -463,6 +475,8 @@ impl Debug for Picture {
             .field("matrix_coefficients", &self.matrix_coefficients())
             .field("color_range", &self.color_range())
             .field("chroma_location", &self.chroma_location())
+            .field("content_light", &self.content_light())
+            .field("mastering_display", &self.mastering_display())
             .finish()
     }
 }

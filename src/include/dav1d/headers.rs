@@ -1008,6 +1008,8 @@ impl From<Rav1dColorRange> for pixel::YUVRange {
     }
 }
 
+/// Content light level information as specified in CEA-861.3, Appendix A.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct Rav1dContentLightLevel {
     /// Maximum content light level (MaxCLL) in candela per square metre.
@@ -1018,6 +1020,8 @@ pub struct Rav1dContentLightLevel {
 
 pub type Dav1dContentLightLevel = Rav1dContentLightLevel;
 
+/// Mastering display information as specified in SMPTE ST 2086.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct Rav1dMasteringDisplay {
     /// Red/green/blue XY coordinates of primaries in CIE 1931 color space as 0.16 fixed-point number.
