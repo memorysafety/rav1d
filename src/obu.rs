@@ -534,11 +534,10 @@ pub(crate) fn rav1d_parse_sequence_header(
         // obu length field
         let obu_end = if has_length_field {
             let len = gb.get_uleb128() as usize;
-            let len = gb.byte_pos() + len;
-            if len > data.len() {
-                return Err(Rav1dError::InvalidArgument);
-            }
-            len
+            gb.byte_pos()
+                .checked_add(len)
+                .filter(|&end| end <= data.len())
+                .ok_or(Rav1dError::InvalidArgument)?
         } else {
             data.len()
         };

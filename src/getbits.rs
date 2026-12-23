@@ -214,7 +214,7 @@ impl<'a> GetBits<'a> {
     }
 
     pub fn set_remaining_len(&mut self, len: usize) -> Option<()> {
-        self.data = self.data.get(..self.index + len)?;
+        self.data = self.data.get(..self.index.checked_add(len)?)?;
         Some(())
     }
 
