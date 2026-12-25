@@ -102,7 +102,7 @@ impl From<Rav1dResult<c_uint>> for Dav1dResult {
     fn from(value: Rav1dResult<c_uint>) -> Self {
         Dav1dResult(match value {
             Ok(value) => value as c_int,
-            Err(e) => e as c_int,
+            Err(e) => -(e as c_int),
         })
     }
 }
@@ -121,4 +121,12 @@ impl TryFrom<Dav1dResult> for Rav1dResult {
             }
         }
     }
+}
+
+#[test]
+fn errors_are_negative() {
+    let err = Rav1dError::InvalidArgument;
+    let errors: [Dav1dResult; 2] = [Err::<(), _>(err).into(), Err::<c_uint, _>(err).into()];
+    assert_eq!(errors, [Dav1dResult(-libc::EINVAL); 2]);
+    assert_eq!(Dav1dResult::from(Ok(2)), Dav1dResult(2));
 }
