@@ -11,8 +11,12 @@ mod errno {
 }
 
 /// A target without a C library, such as `wasm32-unknown-unknown`,
-/// has no `errno` values. Nothing there can call the C API they are for,
-/// so [`Rav1dError`] only needs them distinct, and these are Linux's.
+/// has no `errno` values of its own. These are Linux's, so that the `dav1d_*`
+/// functions return the same values as in a native Linux build.
+///
+/// Other C libraries for wasm number them differently: `EAGAIN` is 6 in
+/// wasi-libc and Emscripten. C code built against their headers
+/// must not compare these results with its own `DAV1D_ERR(EAGAIN)`.
 #[cfg(all(target_family = "wasm", target_os = "unknown"))]
 mod errno {
     use std::ffi::c_int;

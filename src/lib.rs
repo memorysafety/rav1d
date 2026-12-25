@@ -269,7 +269,11 @@ struct NumThreads {
 
 #[cold]
 fn get_num_threads(s: &Rav1dSettings) -> NumThreads {
-    let n_tc = if s.n_threads.get() != 0 {
+    let n_tc = if cfg!(all(target_family = "wasm", target_os = "unknown")) {
+        // `std` can't spawn threads on this target, even with `atomics`,
+        // so decode on the calling thread, whatever `n_threads` asks for.
+        1
+    } else if s.n_threads.get() != 0 {
         s.n_threads.get() // TODO propagate `InRange`
     } else {
         clip(

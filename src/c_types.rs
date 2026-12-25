@@ -14,7 +14,7 @@ pub type uintptr_t = usize;
 #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 pub type off_t = libc::off_t;
 
-/// There is no C library to take `off_t` from,
-/// and no C caller that could disagree with this one.
+/// There is no C library to take `off_t` from. It is 64-bit here,
+/// as on 64-bit Linux, and in wasi-libc and Emscripten.
 #[cfg(all(target_family = "wasm", target_os = "unknown"))]
 pub type off_t = i64;
