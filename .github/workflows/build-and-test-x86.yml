@@ -78,7 +78,16 @@ jobs:
       - name: install prerequisites
         env:
           HOMEBREW_NO_AUTO_UPDATE: 1
-        run: brew install meson nasm
+        # Homebrew has no bottles for x86_64 macOS 15, so installing meson
+        # through it builds python, cmake, openssl, etc. from source (~45 min),
+        # and linking that python can collide with the runner image's own.
+        # Install meson and ninja from PyPI via pipx instead.
+        run: |
+          brew install nasm
+          pipx install meson
+          pipx install ninja
+          meson --version
+          ninja --version
       - name: git checkout
         uses: actions/checkout@v4
         with:
