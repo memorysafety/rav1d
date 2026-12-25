@@ -815,13 +815,13 @@ pub struct Rav1dTileStateTiling {
 #[repr(C)]
 pub struct Rav1dTileStateFrameThread {
     /// Offset into [`Rav1dFrameContextFrameThread::pal_idx`].
-    pub pal_idx: RelaxedAtomic<u32>,
+    pub pal_idx: RelaxedAtomic<usize>,
 
     /// Offset into [`Rav1dFrameContextFrameThread::cbi`].
-    pub cbi_idx: RelaxedAtomic<u32>,
+    pub cbi_idx: RelaxedAtomic<usize>,
 
     /// Offset into [`Rav1dFrameContextFrameThread::cf`].
-    pub cf: RelaxedAtomic<u32>,
+    pub cf: RelaxedAtomic<usize>,
 }
 
 #[derive(Default)]
