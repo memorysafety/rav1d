@@ -1725,12 +1725,9 @@ fn decode_b(
             let pal_idx = if t.frame_thread.pass != 0 {
                 let p = t.frame_thread.pass & 1;
                 let frame_thread = &ts.frame_thread[p as usize];
-                let len = (bw4 * bh4 * 8) as u32;
+                let len = (bw4 * bh4 * 8) as usize;
                 let pal_idx = frame_thread.pal_idx.get_update(|i| i + len);
-                &mut *f
-                    .frame_thread
-                    .pal_idx
-                    .index_mut((pal_idx as usize.., ..len as usize))
+                &mut *f.frame_thread.pal_idx.index_mut((pal_idx.., ..len))
             } else {
                 &mut scratch.pal_idx_y
             };
@@ -1757,13 +1754,9 @@ fn decode_b(
             let mut pal_idx = if t.frame_thread.pass != 0 {
                 let p = t.frame_thread.pass & 1;
                 let frame_thread = &ts.frame_thread[p as usize];
-                let len = (cbw4 * cbh4 * 8) as u32;
+                let len = (cbw4 * cbh4 * 8) as usize;
                 let pal_idx = frame_thread.pal_idx.get_update(|i| i + len);
-                Some(
-                    f.frame_thread
-                        .pal_idx
-                        .index_mut((pal_idx as usize.., ..len as usize)),
-                )
+                Some(f.frame_thread.pal_idx.index_mut((pal_idx.., ..len)))
             } else {
                 None
             };
@@ -3776,24 +3769,25 @@ fn setup_tile(
     let row_sb_end = frame_hdr.tiling.row_start_sb[tile_row + 1] as c_int;
 
     let size_mul = &SS_SIZE_MUL[cur.p.layout];
+    let tile_start_off = tile_start_off as usize;
     for p in 0..2 {
         ts.frame_thread[p]
             .pal_idx
             .set(if !frame_thread.pal_idx.is_empty() {
-                tile_start_off * size_mul[1] as u32 / 8
+                tile_start_off * size_mul[1] as usize / 8
             } else {
                 0
             });
         ts.frame_thread[p]
             .cbi_idx
             .set(if !frame_thread.cbi.is_empty() {
-                tile_start_off * size_mul[0] as u32 / 64
+                tile_start_off * size_mul[0] as usize / 64
             } else {
                 0
             });
         ts.frame_thread[p].cf.set(if !frame_thread.cf.is_empty() {
             let bpc = BPC::from_bitdepth_max(bitdepth_max);
-            bpc.coef_stride(tile_start_off * size_mul[0] as u32 >> (seq_hdr.hbd == 0) as c_int)
+            bpc.coef_stride(tile_start_off * size_mul[0] as usize >> (seq_hdr.hbd == 0) as c_int)
         } else {
             0
         });
