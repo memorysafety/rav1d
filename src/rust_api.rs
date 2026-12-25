@@ -172,10 +172,12 @@ impl Decoder {
 
     /// Flush the decoder.
     ///
-    /// This flushes all delayed frames in the decoder and clears the internal decoder state.
+    /// This flushes all delayed frames in the decoder and clears the internal decoder state,
+    /// including any unconsumed input held for [`Decoder::send_pending_data`].
     ///
     /// All currently pending frames are available afterwards via [`Decoder::get_picture`].
     pub fn flush(&mut self) {
+        self.pending_data = None;
         rav1d_flush(&self.ctx);
     }
 
@@ -464,5 +466,24 @@ impl Debug for Picture {
             .field("color_range", &self.color_range())
             .field("chroma_location", &self.chroma_location())
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flush_clears_pending_data() {
+        let mut decoder = Decoder::new().expect("create decoder");
+        let pending =
+            Rav1dData::wrap(CRef::Box(vec![0u8; 4].into_boxed_slice())).expect("wrap pending data");
+        decoder.pending_data = Some(pending);
+
+        decoder.flush();
+        assert!(decoder.pending_data.is_none());
+
+        // Sending new data after flush must not panic on stale `pending_data`.
+        let _ = decoder.send_data(vec![0u8; 4].into_boxed_slice(), None, None, None);
     }
 }
