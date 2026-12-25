@@ -1,0 +1,37 @@
+name: build for wasm32
+on:
+  push:
+    branches:
+      - 'main'
+  pull_request:
+jobs:
+  check-wasm32-unknown-unknown:
+    runs-on: ubuntu-latest
+    steps:
+      - name: git checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: install rust toolchain
+        id: toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+          target: wasm32-unknown-unknown
+          components: clippy
+      - name: cache rust dependencies
+        uses: Swatinem/rust-cache@v2
+      # `-p rav1d`: `rav1d-cli` calls C library functions such as
+      # `fprintf` and `clock_gettime`, which this target doesn't have.
+      # No assembly exists for wasm32, so `asm` stays off.
+      - name: cargo check for wasm32-unknown-unknown
+        run: |
+          cargo +${{ steps.toolchain.outputs.name }} check -p rav1d \
+              --target wasm32-unknown-unknown \
+              --no-default-features --features=bitdepth_8,bitdepth_16
+      - name: Clippy
+        run: |
+          cargo +${{ steps.toolchain.outputs.name }} clippy -p rav1d \
+              --target wasm32-unknown-unknown \
+              --no-default-features --features=bitdepth_8,bitdepth_16 \
+              -- -D warnings
