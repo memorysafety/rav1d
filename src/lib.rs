@@ -1063,6 +1063,7 @@ pub unsafe extern "C" fn dav1d_data_unref(buf: Option<NonNull<Dav1dData>>) {
     // SAFETY: `buf` is safe to read from and write to.
     let buf = unsafe { buf.as_mut() };
     let _ = mem::take(buf).to::<Rav1dData>();
+    buf.m = Rav1dDataProps::default().into();
 }
 
 /// # Safety
@@ -1074,5 +1075,5 @@ pub unsafe extern "C" fn dav1d_data_props_unref(props: Option<NonNull<Dav1dDataP
     let Ok(mut props) = props else { return };
     // SAFETY: `props` is safe to read from and write to.
     let props = unsafe { props.as_mut() };
-    let _ = mem::take(props).to::<Rav1dDataProps>();
+    let _ = mem::replace(props, Rav1dDataProps::default().into()).to::<Rav1dDataProps>();
 }
