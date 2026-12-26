@@ -177,22 +177,9 @@ const fn hflip(src: &[[u8; 64]; 64]) -> [[u8; 64]; 64] {
     dst
 }
 
-const fn invert<const N: usize>(src: &[u8; N], w: usize, h: usize) -> [u8; N] {
-    assert!(w * h == N);
-    let mut dst = [0; N];
-
-    const_for!(y in 0..h => {
-        let y_off = y * w;
-        const_for!(x in 0..w => {
-            dst[y_off + x] = 64 - src[y_off + x];
-        });
-    });
-
-    dst
-}
-
 const fn copy2d<const N: usize>(
     src: &[[u8; 64]; 64],
+    sign: bool,
     w: usize,
     h: usize,
     x_off: usize,
@@ -201,7 +188,8 @@ const fn copy2d<const N: usize>(
     let mut dst = [0; N];
     const_for!(y in 0..h => {
         const_for!(x in 0..w => {
-            dst[y * w + x] = src[y_off + y][x_off + x];
+            let mask = src[y_off + y][x_off + x];
+            dst[y * w + x] = if sign { 64 - mask } else { mask };
         });
     });
     dst
@@ -237,7 +225,7 @@ const fn init_chroma<const LEN_LUMA: usize, const LEN_CHROMA: usize>(
 }
 
 struct WedgeMasks<const LEN_444: usize, const LEN_422: usize, const LEN_420: usize> {
-    masks_444: Align64<[[[u8; LEN_444]; 16]; 2]>,
+    masks_444: Align64<[[u8; LEN_444]; 16]>,
     masks_422: Align64<[[[u8; LEN_422]; 16]; 2]>,
     masks_420: Align64<[[[u8; LEN_420]; 16]; 2]>,
     signs: u16,
@@ -257,26 +245,21 @@ impl<const LEN_444: usize, const LEN_422: usize, const LEN_420: usize>
         assert!(LEN_422 == (w * h) >> 1);
         assert!(LEN_420 == (w * h) >> 2);
 
-        let mut masks_444 = [[[0; LEN_444]; 16]; 2];
+        let mut masks_444 = [[0; LEN_444]; 16];
         let mut masks_422 = [[[0; LEN_422]; 16]; 2];
         let mut masks_420 = [[[0; LEN_420]; 16]; 2];
 
         const_for!(n in 0..16 => {
-            masks_444[0][n] = copy2d(
+            let sign = (signs >> n & 1) != 0;
+            masks_444[n] = copy2d(
                 &master[cb[n].direction as usize],
+                sign,
                 w,
                 h,
                 32 - (w * cb[n].x_offset as usize >> 3),
                 32 - (h * cb[n].y_offset as usize >> 3),
             );
-        });
-        const_for!(n in 0..16 => {
-            masks_444[1][n] = invert(&masks_444[0][n], w, h);
-        });
-
-        const_for!(n in 0..16 => {
-            let sign = (signs >> n & 1) != 0;
-            let luma = &masks_444[sign as usize][n];
+            let luma = &masks_444[n];
 
             masks_422[sign as usize][n] = init_chroma(luma, false, w, h, false);
             masks_422[!sign as usize][n] = init_chroma(luma, true, w, h, false);
@@ -306,10 +289,10 @@ impl<const LEN_444: usize, const LEN_422: usize, const LEN_420: usize>
         const_for!(n in 0..16 => {
             let sign = (*signs >> n & 1) != 0;
 
-            masks[0][0][n] = &masks_444[sign as usize][n];
+            masks[0][0][n] = &masks_444[n];
             // not using !sign is intentional here, since 444 does not require
             // any rounding since no chroma subsampling is applied.
-            masks[0][1][n] = &masks_444[sign as usize][n];
+            masks[0][1][n] = &masks_444[n];
             masks[1][0][n] = &masks_422[sign as usize][n];
             masks[1][1][n] = &masks_422[!sign as usize][n];
             masks[2][0][n] = &masks_420[sign as usize][n];
