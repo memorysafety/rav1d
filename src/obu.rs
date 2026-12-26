@@ -2227,9 +2227,6 @@ fn parse_obus(
             let seq_hdr = parse_seq_hdr(gb, c.strict_std_compliance).inspect_err(|_| {
                 writeln!(c.logger, "Error parsing sequence header");
             })?;
-            if gb.has_error() != 0 {
-                return Err(Rav1dError::InvalidArgument);
-            }
 
             let op_idx = if c.operating_point < seq_hdr.num_operating_points {
                 c.operating_point
