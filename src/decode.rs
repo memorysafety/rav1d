@@ -664,15 +664,6 @@ fn read_pal_indices(
             pal_tmp[(i - j) * stride + j] = order[m][color_idx];
         }
     }
-    // fill invisible edges and pack to 4-bit (2 pixels per byte)
-    if bw4 > w4 {
-        for y in 0..4 * h4 {
-            let offset = y * stride + (4 * w4);
-            let len = 4 * (bw4 - w4);
-            let filler = pal_tmp[offset - 1];
-            pal_tmp[offset..][..len].fill(filler);
-        }
-    }
 
     pal_dsp
         .pal_idx_finish
