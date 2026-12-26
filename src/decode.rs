@@ -4441,9 +4441,9 @@ pub(crate) fn rav1d_decode_frame_init(c: &Rav1dContext, fc: &Rav1dFrameContext) 
     f.lf.mask.clear();
     // TODO: Fallible allocation.
     f.lf.mask.resize_with(num_sb128 as usize, Default::default);
-    // over-allocate by 3 bytes since some of the SIMD implementations
-    // index this from the level type and can thus over-read by up to 3 bytes.
-    f.lf.level.resize(4 * num_sb128 as usize * 32 * 32 + 3, 0); // TODO: Fallible allocation
+    // over-allocate by 16 bytes since some of the SIMD implementations
+    // use 16-byte loads which can over-read by up to 13 bytes.
+    f.lf.level.resize(4 * num_sb128 as usize * 32 * 32 + 16, 0); // TODO: Fallible allocation
     if c.fc.len() > 1 {
         // TODO: Fallible allocation
         f.frame_thread
