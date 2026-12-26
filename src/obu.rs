@@ -902,7 +902,7 @@ fn parse_tiling(
         n_bytes = gb.get_bits(2) as u8 + 1;
     } else {
         update = 0;
-        n_bytes = update as u8;
+        n_bytes = 0;
     }
     debug.post(gb, "tiling");
     Ok(Rav1dFrameHeaderTiling {
