@@ -100,7 +100,7 @@ fn pal_idx_finish_rust(idx: PalIdx, bw: usize, bh: usize, w: usize, h: usize) {
                     tmp[dst + x] = src[0] | (src[1] << 4)
                 }
                 if dst_w < dst_bw {
-                    let src = tmp[src + w];
+                    let src = tmp[src + w - 1];
                     tmp[dst..][dst_w..dst_bw].fill(0x11 * src);
                 }
             }
@@ -115,7 +115,7 @@ fn pal_idx_finish_rust(idx: PalIdx, bw: usize, bh: usize, w: usize, h: usize) {
                     dst[x] = src[2 * x] | (src[2 * x + 1] << 4)
                 }
                 if dst_w < dst_bw {
-                    dst[dst_w..dst_bw].fill(0x11 * src[w]);
+                    dst[dst_w..dst_bw].fill(0x11 * src[w - 1]);
                 }
             }
 
@@ -201,5 +201,54 @@ impl Rav1dPalDSPContext {
 impl Default for Rav1dPalDSPContext {
     fn default() -> Self {
         Self::default()
+    }
+}
+
+#[cfg(test)]
+fn check_invisible_edges(dsp: &Rav1dPalDSPContext, bw: usize, bh: usize, w: usize, h: usize) {
+    use std::cmp::min;
+
+    use crate::align::Align64;
+
+    // An invalid index, so that using an invisible pixel changes the output.
+    const INVISIBLE: u8 = 8;
+    let visible = |x: usize, y: usize| (x + x / 4 + 3 * y) as u8 % 8;
+
+    let mut src = Align64([INVISIBLE; 64 * 64]);
+    for y in 0..h {
+        for x in 0..w {
+            src[y * bw + x] = visible(x, y);
+        }
+    }
+
+    // Repeat the last visible column and row.
+    let edge = |x, y| visible(min(x, w - 1), min(y, h - 1));
+    let mut expected = [0; 32 * 64];
+    for y in 0..bh {
+        for x in 0..bw / 2 {
+            expected[y * (bw / 2) + x] = edge(2 * x, y) | (edge(2 * x + 1, y) << 4);
+        }
+    }
+
+    let len = bw / 2 * bh;
+    let mut dst = [0; 32 * 64];
+    dsp.pal_idx_finish
+        .call(Some(&mut dst), &mut src.0, bw, bh, w, h);
+    assert_eq!(dst[..len], expected[..len]);
+    dsp.pal_idx_finish.call(None, &mut src.0, bw, bh, w, h);
+    assert_eq!(src.0[..len], expected[..len]);
+}
+
+#[test]
+fn invisible_edges_repeat_visible_pixels() {
+    for flags in [CpuFlags::empty(), CpuFlags::run_time_detect()] {
+        let dsp = Rav1dPalDSPContext::new(flags);
+        for (bw, bh) in (2..=6).flat_map(|bw| (2..=6).map(move |bh| (1 << bw, 1 << bh))) {
+            for w in (4..=bw).step_by(4) {
+                for h in (4..=bh).step_by(4) {
+                    check_invisible_edges(&dsp, bw, bh, w, h);
+                }
+            }
+        }
     }
 }
