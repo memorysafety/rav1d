@@ -177,35 +177,26 @@ const fn hflip(src: &[[u8; 64]; 64]) -> [[u8; 64]; 64] {
     dst
 }
 
-const fn copy2d<const N: usize>(
+const fn copy2d(
+    dst: &mut [u8],
     src: &[[u8; 64]; 64],
     sign: bool,
     w: usize,
     h: usize,
     x_off: usize,
     y_off: usize,
-) -> [u8; N] {
-    let mut dst = [0; N];
+) {
     const_for!(y in 0..h => {
         const_for!(x in 0..w => {
             let mask = src[y_off + y][x_off + x];
             dst[y * w + x] = if sign { 64 - mask } else { mask };
         });
     });
-    dst
 }
 
-const fn init_chroma<const LEN_LUMA: usize, const LEN_CHROMA: usize>(
-    luma: &[u8; LEN_LUMA],
-    sign: bool,
-    w: usize,
-    h: usize,
-    ss_ver: bool,
-) -> [u8; LEN_CHROMA] {
+const fn init_chroma(chroma: &mut [u8], luma: &[u8], sign: bool, w: usize, h: usize, ss_ver: bool) {
     let sign = sign as u16;
     let ss_ver = ss_ver as usize;
-
-    let mut chroma = [0; LEN_CHROMA];
 
     let mut luma_off = 0;
     let mut chroma_off = 0;
@@ -220,15 +211,14 @@ const fn init_chroma<const LEN_LUMA: usize, const LEN_CHROMA: usize>(
         luma_off += w << ss_ver;
         chroma_off += w >> 1;
     });
-
-    chroma
 }
 
+/// Each table holds the masks of all 16 wedge indices one after another,
+/// so that [`wedge_mask`] can find them without a pointer per index.
 struct WedgeMasks<const LEN_444: usize, const LEN_422: usize, const LEN_420: usize> {
-    masks_444: Align64<[[u8; LEN_444]; 16]>,
-    masks_422: Align64<[[[u8; LEN_422]; 16]; 2]>,
-    masks_420: Align64<[[[u8; LEN_420]; 16]; 2]>,
-    signs: u16,
+    masks_444: Align64<[u8; LEN_444]>,
+    masks_422: Align64<[[u8; LEN_422]; 2]>,
+    masks_420: Align64<[[u8; LEN_420]; 2]>,
 }
 
 impl<const LEN_444: usize, const LEN_422: usize, const LEN_420: usize>
@@ -241,65 +231,58 @@ impl<const LEN_444: usize, const LEN_422: usize, const LEN_420: usize>
         cb: &[WedgeCodeType; 16],
         signs: u16,
     ) -> Self {
-        assert!(LEN_444 == (w * h) >> 0);
-        assert!(LEN_422 == (w * h) >> 1);
-        assert!(LEN_420 == (w * h) >> 2);
+        let n_stride_444 = w * h;
+        let n_stride_422 = n_stride_444 >> 1;
+        let n_stride_420 = n_stride_444 >> 2;
+        assert!(LEN_444 == 16 * n_stride_444);
+        assert!(LEN_422 == 16 * n_stride_422);
+        assert!(LEN_420 == 16 * n_stride_420);
 
-        let mut masks_444 = [[0; LEN_444]; 16];
-        let mut masks_422 = [[[0; LEN_422]; 16]; 2];
-        let mut masks_420 = [[[0; LEN_420]; 16]; 2];
+        let mut masks_444 = [0; LEN_444];
+        let mut masks_422 = [[0; LEN_422]; 2];
+        let mut masks_420 = [[0; LEN_420]; 2];
 
         const_for!(n in 0..16 => {
-            let sign = (signs >> n & 1) != 0;
-            masks_444[n] = copy2d(
+            let luma = masks_444.split_at_mut(n * n_stride_444).1;
+            copy2d(
+                luma,
                 &master[cb[n].direction as usize],
-                sign,
+                (signs >> n & 1) != 0,
                 w,
                 h,
                 32 - (w * cb[n].x_offset as usize >> 3),
                 32 - (h * cb[n].y_offset as usize >> 3),
             );
-            let luma = &masks_444[n];
 
-            masks_422[sign as usize][n] = init_chroma(luma, false, w, h, false);
-            masks_422[!sign as usize][n] = init_chroma(luma, true, w, h, false);
-            masks_420[sign as usize][n] = init_chroma(luma, false, w, h, true);
-            masks_420[!sign as usize][n] = init_chroma(luma, true, w, h, true);
+            const_for!(sign in 0..2 => {
+                let chroma_422 = masks_422[sign].split_at_mut(n * n_stride_422).1;
+                init_chroma(chroma_422, luma, sign != 0, w, h, false);
+                let chroma_420 = masks_420[sign].split_at_mut(n * n_stride_420).1;
+                init_chroma(chroma_420, luma, sign != 0, w, h, true);
+            });
         });
 
         Self {
             masks_444: Align64(masks_444),
             masks_422: Align64(masks_422),
             masks_420: Align64(masks_420),
-            signs,
         }
     }
 
-    const fn slice(&self) -> [[[&[u8]; 16]; 2]; 3] {
+    const fn slice(&self) -> [[&[u8]; 2]; 3] {
         let Self {
             masks_444: Align64(masks_444),
-            masks_422: Align64(masks_422),
-            masks_420: Align64(masks_420),
-            signs,
+            masks_422: Align64([masks_422_0, masks_422_1]),
+            masks_420: Align64([masks_420_0, masks_420_1]),
         } = self;
 
-        let mut masks = [[[&[] as &'static [u8]; 16]; 2]; 3];
-
-        // assign pointers in externally visible array
-        const_for!(n in 0..16 => {
-            let sign = (*signs >> n & 1) != 0;
-
-            masks[0][0][n] = &masks_444[n];
-            // not using !sign is intentional here, since 444 does not require
+        [
+            // Both signs use the same table here, since 444 does not require
             // any rounding since no chroma subsampling is applied.
-            masks[0][1][n] = &masks_444[n];
-            masks[1][0][n] = &masks_422[sign as usize][n];
-            masks[1][1][n] = &masks_422[!sign as usize][n];
-            masks[2][0][n] = &masks_420[sign as usize][n];
-            masks[2][1][n] = &masks_420[!sign as usize][n];
-        });
-
-        masks
+            [masks_444, masks_444],
+            [masks_422_0, masks_422_1],
+            [masks_420_0, masks_420_1],
+        ]
     }
 }
 
@@ -355,23 +338,54 @@ const fn build_master() -> [[[u8; 64]; 64]; WedgeDirectionType::COUNT] {
     master
 }
 
-pub static DAV1D_WEDGE_MASKS: [[[[&'static [u8]; 16]; 2]; 3]; BlockSize::COUNT] = {
+/// Only block sizes from 32x32 to 8x8 have masks, so only those are in the tables.
+const N_MASK_SIZES: usize = mask_size_index(BlockSize::Bs8x8) + 1;
+
+const fn mask_size_index(bs: BlockSize) -> usize {
+    bs as usize - BlockSize::Bs32x32 as usize
+}
+
+/// `layout` is 0 for luma and 4:4:4, 1 for 4:2:2 and 2 for 4:2:0.
+///
+/// `bs` must be in [`WEDGE_ALLOWED_MASK`].
+/// For any other size, this panics or returns an empty slice.
+///
+/// [`WEDGE_ALLOWED_MASK`]: crate::tables::WEDGE_ALLOWED_MASK
+#[inline]
+pub fn wedge_mask(bs: BlockSize, layout: usize, sign: bool, wedge_idx: u8) -> &'static [u8] {
+    let masks = WEDGE_MASKS[mask_size_index(bs)][layout][sign as usize];
+    let len = masks.len() / 16;
+    &masks[wedge_idx as usize * len..][..len]
+}
+
+/// `layout` is 0 for luma and 4:4:4, 1 for 4:2:2 and 2 for 4:2:0.
+///
+/// `bs` must be in [`INTERINTRA_ALLOWED_MASK`].
+/// For any other size, this panics or returns an empty slice.
+///
+/// [`INTERINTRA_ALLOWED_MASK`]: crate::tables::INTERINTRA_ALLOWED_MASK
+#[inline]
+pub fn ii_mask(bs: BlockSize, layout: usize, mode: InterIntraPredMode) -> &'static [u8] {
+    II_MASKS[mask_size_index(bs)][layout][mode as usize]
+}
+
+static WEDGE_MASKS: [[[&[u8]; 2]; 3]; N_MASK_SIZES] = {
     use BlockSize::*;
 
     const MASTER: [[[u8; 64]; 64]; WedgeDirectionType::COUNT] = build_master();
     const WEDGE_CODEBOOK_16: WedgeCodeBook = WedgeCodeBook::build();
 
-    let mut masks = [[[[&[] as &'static [u8]; 16]; 2]; 3]; BlockSize::COUNT];
+    let mut masks = [[[&[] as &'static [u8]; 2]; 3]; N_MASK_SIZES];
 
     macro_rules! fill {
         ($w:literal x $h:literal, $signs:expr) => {{
             static WEDGE_MASKS: WedgeMasks<
-                { $w * $h },
-                { ($w / 2) * $h },
-                { ($w / 2) * ($h / 2) },
+                { 16 * $w * $h },
+                { 16 * ($w / 2) * $h },
+                { 16 * ($w / 2) * ($h / 2) },
             > = WedgeMasks::fill2d_16x2($w, $h, &MASTER, WEDGE_CODEBOOK_16.get($w, $h), $signs);
             paste! {
-                masks[[<Bs $w x $h>] as usize] = WEDGE_MASKS.slice();
+                masks[mask_size_index([<Bs $w x $h>])] = WEDGE_MASKS.slice();
             }
         }};
     }
@@ -440,11 +454,11 @@ static II_NONDC_MASK_4X8: Align32<[[u8; 4 * 8]; N_II_PRED_MODES]> =
 static II_NONDC_MASK_4X4: Align16<[[u8; 4 * 4]; N_II_PRED_MODES]> =
     Align16(build_nondc_ii_masks(4, 4, 8));
 
-pub static DAV1D_II_MASKS: [[[&'static [u8]; InterIntraPredMode::COUNT]; 3]; BlockSize::COUNT] = {
+static II_MASKS: [[[&[u8]; InterIntraPredMode::COUNT]; 3]; N_MASK_SIZES] = {
     use BlockSize::*;
     use InterIntraPredMode::*;
 
-    let mut masks = [[[&[] as &'static [u8]; InterIntraPredMode::COUNT]; 3]; BlockSize::COUNT];
+    let mut masks = [[[&[] as &'static [u8]; InterIntraPredMode::COUNT]; 3]; N_MASK_SIZES];
 
     macro_rules! set {
         ($h:literal x $w:literal) => {{
@@ -462,13 +476,50 @@ pub static DAV1D_II_MASKS: [[[&'static [u8]; InterIntraPredMode::COUNT]; 3]; Blo
         }
     }
 
-    masks[Bs8x8 as usize] = set!([8 x 8, 4 x 8, 4 x 4]);
-    masks[Bs8x16 as usize] = set!([8 x 16, 4 x 16, 4 x 8]);
-    masks[Bs16x8 as usize] = set!([16 x 16, 8 x 8, 8 x 8]);
-    masks[Bs16x16 as usize] = set!([16 x 16, 8 x 16, 8 x 8]);
-    masks[Bs16x32 as usize] = set!([16 x 32, 8 x 32, 8 x 16]);
-    masks[Bs32x16 as usize] = set!([32 x 32, 16 x 16, 16 x 16]);
-    masks[Bs32x32 as usize] = set!([32 x 32, 16 x 32, 16 x 16]);
+    masks[mask_size_index(Bs8x8)] = set!([8 x 8, 4 x 8, 4 x 4]);
+    masks[mask_size_index(Bs8x16)] = set!([8 x 16, 4 x 16, 4 x 8]);
+    masks[mask_size_index(Bs16x8)] = set!([16 x 16, 8 x 8, 8 x 8]);
+    masks[mask_size_index(Bs16x16)] = set!([16 x 16, 8 x 16, 8 x 8]);
+    masks[mask_size_index(Bs16x32)] = set!([16 x 32, 8 x 32, 8 x 16]);
+    masks[mask_size_index(Bs32x16)] = set!([32 x 32, 16 x 16, 16 x 16]);
+    masks[mask_size_index(Bs32x32)] = set!([32 x 32, 16 x 32, 16 x 16]);
 
     masks
 };
+
+#[test]
+fn allowed_block_sizes_have_masks() {
+    use crate::tables::{INTERINTRA_ALLOWED_MASK, WEDGE_ALLOWED_MASK};
+
+    for bs in (0..BlockSize::COUNT as u8).map(|bs| BlockSize::from_repr(bs).unwrap()) {
+        let [w, h] = [0, 1].map(|i| bs.dimensions()[i] as usize * 4);
+
+        for (layout, [ss_hor, ss_ver]) in [[0, 0], [1, 0], [1, 1]].into_iter().enumerate() {
+            let [cw, ch] = [w >> ss_hor, h >> ss_ver];
+
+            if WEDGE_ALLOWED_MASK & (1 << bs as u8) != 0 {
+                for (wedge_idx, sign) in (0..16).flat_map(|i| [(i, false), (i, true)]) {
+                    let luma = wedge_mask(bs, 0, false, wedge_idx);
+                    assert_eq!(luma.len(), w * h);
+
+                    // Chroma averages the luma mask of the same wedge.
+                    // Halves round up without the sign and down with it.
+                    let n = 1 << (ss_hor + ss_ver);
+                    let round = if n == 1 { 0 } else { n / 2 - sign as u16 };
+                    let mut chroma = vec![round; cw * ch];
+                    for (i, &luma) in luma.iter().enumerate() {
+                        chroma[(i / w >> ss_ver) * cw + (i % w >> ss_hor)] += luma as u16;
+                    }
+                    let chroma = chroma.iter().map(|sum| (sum / n) as u8).collect::<Vec<_>>();
+                    assert_eq!(wedge_mask(bs, layout, sign, wedge_idx), chroma);
+                }
+            }
+
+            if INTERINTRA_ALLOWED_MASK & (1 << bs as u8) != 0 {
+                for mode in (0..InterIntraPredMode::COUNT).map(InterIntraPredMode::from_repr) {
+                    assert!(ii_mask(bs, layout, mode.unwrap()).len() >= cw * ch);
+                }
+            }
+        }
+    }
+}

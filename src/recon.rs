@@ -49,7 +49,7 @@ use crate::tables::{
     DAV1D_SKIP_CTX, DAV1D_TXFM_DIMENSIONS, DAV1D_TXTP_FROM_UVMODE, DAV1D_TX_TYPES_PER_SET,
     DAV1D_TX_TYPE_CLASS,
 };
-use crate::wedge::{DAV1D_II_MASKS, DAV1D_WEDGE_MASKS};
+use crate::wedge::{ii_mask, wedge_mask};
 use crate::with_offset::WithOffset;
 
 impl Bxy {
@@ -2986,7 +2986,7 @@ pub(crate) fn rav1d_recon_b_inter<BD: BitDepth>(
                 mask = &seg_mask[..];
             }
             CompInterType::Wedge => {
-                mask = DAV1D_WEDGE_MASKS[bs as usize][0][0][inter.nd.one_d.wedge_idx as usize];
+                mask = wedge_mask(bs, 0, false, inter.nd.one_d.wedge_idx);
                 f.dsp.mc.mask.call::<BD>(
                     y_dst,
                     &tmp[inter.nd.one_d.mask_sign() as usize],
@@ -2997,9 +2997,12 @@ pub(crate) fn rav1d_recon_b_inter<BD: BitDepth>(
                     bd,
                 );
                 if has_chroma {
-                    mask = DAV1D_WEDGE_MASKS[bs as usize][chr_layout_idx]
-                        [inter.nd.one_d.mask_sign() as usize]
-                        [inter.nd.one_d.wedge_idx as usize];
+                    mask = wedge_mask(
+                        bs,
+                        chr_layout_idx,
+                        inter.nd.one_d.mask_sign(),
+                        inter.nd.one_d.wedge_idx,
+                    );
                 }
             }
         }
@@ -3180,12 +3183,8 @@ pub(crate) fn rav1d_recon_b_inter<BD: BitDepth>(
                 bd,
             );
             let ii_mask = match interintra_type {
-                InterIntraType::Blend => {
-                    DAV1D_II_MASKS[bs as usize][0][inter.nd.one_d.interintra_mode.get() as usize]
-                }
-                InterIntraType::Wedge => {
-                    DAV1D_WEDGE_MASKS[bs as usize][0][0][inter.nd.one_d.wedge_idx as usize]
-                }
+                InterIntraType::Blend => ii_mask(bs, 0, inter.nd.one_d.interintra_mode.get()),
+                InterIntraType::Wedge => wedge_mask(bs, 0, false, inter.nd.one_d.wedge_idx),
             };
             f.dsp
                 .mc
@@ -3401,12 +3400,10 @@ pub(crate) fn rav1d_recon_b_inter<BD: BitDepth>(
                     // transform size...
                     let ii_mask = match interintra_type {
                         InterIntraType::Blend => {
-                            DAV1D_II_MASKS[bs as usize][chr_layout_idx]
-                                [inter.nd.one_d.interintra_mode.get() as usize]
+                            ii_mask(bs, chr_layout_idx, inter.nd.one_d.interintra_mode.get())
                         }
                         InterIntraType::Wedge => {
-                            DAV1D_WEDGE_MASKS[bs as usize][chr_layout_idx][0]
-                                [inter.nd.one_d.wedge_idx as usize]
+                            wedge_mask(bs, chr_layout_idx, false, inter.nd.one_d.wedge_idx)
                         }
                     };
 
