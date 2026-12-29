@@ -251,6 +251,7 @@ mod asm {
         ][..];
         let arm64_all = &[
             arm_generic,
+            #[cfg(feature = "bitdepth_8")]
             arm_dotprod,
             #[cfg(feature = "bitdepth_16")]
             arm_sve_bpc16,

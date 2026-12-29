@@ -1433,10 +1433,7 @@ mod neon {
     use to_method::To;
 
     use super::*;
-    #[cfg(feature = "bitdepth_16")]
-    use crate::include::common::bitdepth::BitDepth16;
-    #[cfg(feature = "bitdepth_8")]
-    use crate::include::common::bitdepth::BitDepth8;
+    use crate::include::common::bitdepth::{BitDepth16, BitDepth8};
 
     wrap_fn_ptr!(unsafe extern "C" fn z13_fill(
         dst: *mut DynPixel,
@@ -1590,14 +1587,12 @@ mod neon {
         // and call it uniformly with `bd_fn!`.
 
         extern "C" {
-            #[cfg(feature = "bitdepth_8")]
             fn dav1d_ipred_pixel_set_8bpc_neon(
                 out: *mut DynPixel,
                 px: <BitDepth8 as BitDepth>::Pixel,
                 n: c_int,
             );
 
-            #[cfg(feature = "bitdepth_16")]
             fn dav1d_ipred_pixel_set_16bpc_neon(
                 out: *mut DynPixel,
                 px: <BitDepth16 as BitDepth>::Pixel,
