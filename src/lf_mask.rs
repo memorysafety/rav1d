@@ -236,7 +236,8 @@ fn split_mask_bit(i: usize) -> (usize, u16) {
     ((i >> 4) & 1, 1 << (i & 15))
 }
 
-#[inline]
+// Keep the 4 KiB transform grid off the stack for uniform blocks.
+#[inline(never)]
 fn mask_edges_inter(
     masks: &[[[[RelaxedAtomic<u16>; 2]; 3]; 32]; 2],
     by4: usize,
@@ -346,12 +347,13 @@ fn mask_edges_inter(
 }
 
 #[inline]
-fn mask_edges_intra(
+fn mask_edges_uniform(
     masks: &[[[[RelaxedAtomic<u16>; 2]; 3]; 32]; 2],
     by4: usize,
     bx4: usize,
     w4: usize,
     h4: usize,
+    skip_inter: bool,
     tx: TxfmSize,
     a: &mut [u8],
     l: &mut [u8],
@@ -380,35 +382,36 @@ fn mask_edges_intra(
         masks[1][by4][cmp::min(thl4c, a[x]) as usize][sidx].update(|it| it | smask);
     }
 
-    // inner (tx) left|right edges
-    let hstep = t_dim.w as usize;
-    let t = 1u32 << by4;
-    let inner = (((t as u64) << h4) - (t as u64)) as u32;
-    let inner = [inner as u16, (inner >> 16) as u16];
-    for x in range_step_by(hstep, w4, hstep) {
-        // SAFETY: No other mutable references to this sub-slice exist on other
-        // threads.
-        if inner[0] != 0 {
-            masks[0][bx4 + x][twl4c as usize][0].update(|it| it | inner[0]);
+    if !skip_inter {
+        // inner (tx) left|right edges
+        let hstep = t_dim.w as usize;
+        let t = 1u32 << by4;
+        let inner = (((t as u64) << h4) - (t as u64)) as u32;
+        let inner = [inner as u16, (inner >> 16) as u16];
+        for x in range_step_by(hstep, w4, hstep) {
+            // Adjacent tiles can own opposite halves. Only update the halves we cover.
+            if inner[0] != 0 {
+                masks[0][bx4 + x][twl4c as usize][0].update(|it| it | inner[0]);
+            }
+            if inner[1] != 0 {
+                masks[0][bx4 + x][twl4c as usize][1].update(|it| it | inner[1]);
+            }
         }
-        if inner[1] != 0 {
-            masks[0][bx4 + x][twl4c as usize][1].update(|it| it | inner[1]);
-        }
-    }
 
-    //            top
-    // inner (tx) --- edges
-    //           bottom
-    let vstep = t_dim.h as usize;
-    let t = 1u32 << bx4;
-    let inner = (((t as u64) << w4) - (t as u64)) as u32;
-    let inner = [inner as u16, (inner >> 16) as u16];
-    for y in range_step_by(vstep, h4, vstep) {
-        if inner[0] != 0 {
-            masks[1][by4 + y][thl4c as usize][0].update(|it| it | inner[0]);
-        }
-        if inner[1] != 0 {
-            masks[1][by4 + y][thl4c as usize][1].update(|it| it | inner[1]);
+        //            top
+        // inner (tx) --- edges
+        //           bottom
+        let vstep = t_dim.h as usize;
+        let t = 1u32 << bx4;
+        let inner = (((t as u64) << w4) - (t as u64)) as u32;
+        let inner = [inner as u16, (inner >> 16) as u16];
+        for y in range_step_by(vstep, h4, vstep) {
+            if inner[0] != 0 {
+                masks[1][by4 + y][thl4c as usize][0].update(|it| it | inner[0]);
+            }
+            if inner[1] != 0 {
+                masks[1][by4 + y][thl4c as usize][1].update(|it| it | inner[1]);
+            }
         }
     }
 
@@ -582,7 +585,7 @@ pub(crate) fn rav1d_create_lf_mask_intra(
             level_cache_off += b4_stride;
         }
 
-        mask_edges_intra(&lflvl.filter_y, by4, bx4, bw4, bh4, ytx, ay, ly);
+        mask_edges_uniform(&lflvl.filter_y, by4, bx4, bw4, bh4, false, ytx, ay, ly);
     }
 
     let (auv, luv) = match aluv {
@@ -674,18 +677,32 @@ pub(crate) fn rav1d_create_lf_mask_inter(
             level_cache_off += b4_stride;
         }
 
-        mask_edges_inter(
-            &lflvl.filter_y,
-            by4,
-            bx4,
-            bw4,
-            bh4,
-            skip,
-            max_ytx,
-            tx_masks,
-            ay,
-            ly,
-        );
+        let uniform_tx = match *tx_masks {
+            [0, _] => Some(max_ytx),
+            [1, 0] => {
+                // Only the first root splits. Any other visible root
+                // would still use the original transform size.
+                let root = &DAV1D_TXFM_DIMENSIONS[max_ytx as usize];
+                (bw4 <= root.w as usize && bh4 <= root.h as usize).then_some(root.sub)
+            }
+            _ => None,
+        };
+        if let Some(tx) = uniform_tx {
+            mask_edges_uniform(&lflvl.filter_y, by4, bx4, bw4, bh4, skip, tx, ay, ly);
+        } else {
+            mask_edges_inter(
+                &lflvl.filter_y,
+                by4,
+                bx4,
+                bw4,
+                bh4,
+                skip,
+                max_ytx,
+                tx_masks,
+                ay,
+                ly,
+            );
+        }
     }
 
     let (auv, luv) = match aluv {
@@ -851,5 +868,71 @@ pub(crate) fn rav1d_calc_lf_values(
             segd.map(|segd| segd.delta_lf_v).unwrap_or(0),
             mr_deltas,
         );
+    }
+}
+
+#[test]
+fn inter_luma_edges_match_transform_grid() {
+    use BlockSize::*;
+    use TxfmSize::*;
+
+    let mut levels: DisjointMut<AlignedVec2<u8>> = Default::default();
+    levels.resize(4 * 32 * 32, 0);
+    for (bs, tx, w, h, splits, skip) in [
+        (Bs128x128, S64x64, 32, 32, [0, 0], false),
+        (Bs128x128, S64x64, 32, 32, [0, 0], true),
+        (Bs32x32, S4x4, 8, 8, [0, 0], false), // lossless
+        (Bs32x8, R32x8, 7, 2, [1, 0], false),
+        (Bs8x32, R8x32, 2, 7, [1, 0], false),
+        (Bs16x16, S16x16, 4, 4, [1, 0], false),
+        (Bs64x64, S64x64, 15, 13, [1, 0], false),
+        // The 17th column or row belongs to a second, unsplit root.
+        (Bs128x64, S64x64, 17, 16, [1, 0], false),
+        (Bs64x128, S64x64, 16, 17, [1, 0], false),
+        (Bs64x64, S64x64, 16, 16, [1, 1], false),
+    ] {
+        let grid = Av1Filter::default();
+        let actual = Av1Filter::default();
+        let mut a: [u8; 32] = std::array::from_fn(|i| (i % 3) as u8);
+        let mut l: [u8; 32] = std::array::from_fn(|i| (2 - i % 3) as u8);
+        let (mut grid_a, mut grid_l) = (a, l);
+        mask_edges_inter(
+            &grid.filter_y,
+            0,
+            0,
+            w,
+            h,
+            skip,
+            tx,
+            &splits,
+            &mut grid_a,
+            &mut grid_l,
+        );
+        rav1d_create_lf_mask_inter(
+            &actual,
+            &levels,
+            32,
+            &Align16([[[0; 2]; 8]; 4]),
+            1,
+            false,
+            Bxy::default(),
+            w as c_int,
+            h as c_int,
+            skip,
+            bs,
+            tx,
+            &splits,
+            S4x4,
+            Rav1dPixelLayout::I400,
+            &mut a,
+            &mut l,
+            None,
+        );
+        let masks = |f: Av1Filter| {
+            f.filter_y
+                .map(|axis| axis.map(|edge| edge.map(|halves| halves.map(|word| word.get()))))
+        };
+        assert_eq!(masks(actual), masks(grid), "{w}x{h} {splits:?} skip={skip}");
+        assert_eq!((a, l), (grid_a, grid_l), "{w}x{h} {splits:?} skip={skip}");
     }
 }
