@@ -27,7 +27,7 @@ use crate::include::dav1d::picture::Rav1dPicture;
 use crate::internal::{
     Grain, Rav1dBitDepthDSPContext, Rav1dContext, Rav1dFrameContext, Rav1dFrameContextTaskThread,
     Rav1dFrameData, Rav1dTask, Rav1dTaskContext, Rav1dTaskContextTaskThread, TaskThreadData,
-    TaskType,
+    TaskThreadDataDelayedFg, TaskType,
 };
 use crate::iter::wrapping_iter;
 use crate::relaxed_atomic::RelaxedAtomic;
@@ -684,6 +684,27 @@ fn abort_frame(c: &Rav1dContext, fc: &Rav1dFrameContext, error: Rav1dResult) {
 }
 
 #[inline]
+fn prepare_delayed_fg(
+    ttd: &TaskThreadData,
+    task_thread_lock: &mut MutexGuard<'_, ()>,
+    prepare: impl FnOnce(&mut TaskThreadDataDelayedFg),
+) {
+    // Reserve the job before letting other workers select unrelated tasks.
+    ttd.delayed_fg_exec.set(0);
+    if ttd.cond_signaled.load(Ordering::SeqCst) != 0 {
+        ttd.cond.notify_one();
+    }
+    MutexGuard::unlocked(task_thread_lock, || {
+        let mut delayed_fg = ttd.delayed_fg.try_write().unwrap();
+        prepare(&mut delayed_fg);
+        delayed_fg.type_0 = TaskType::FgApply;
+    });
+    // The writer has dropped. Publish the rows and claim the first one
+    // under the same task lock.
+    ttd.delayed_fg_exec.set(1);
+}
+
+#[inline]
 fn delayed_fg_task<'l, 'ttd: 'l>(
     ttd: &'ttd TaskThreadData,
     task_thread_lock: &'l mut Option<MutexGuard<'ttd, ()>>,
@@ -694,38 +715,32 @@ fn delayed_fg_task<'l, 'ttd: 'l>(
     let mut done;
     match delayed_fg_type {
         TaskType::FgPrep => {
-            ttd.delayed_fg_exec.set(0);
-            if ttd.cond_signaled.load(Ordering::SeqCst) != 0 {
-                ttd.cond.notify_one();
-            }
-            // re-borrow to allow independent field borrows
-            let delayed_fg = &mut *ttd.delayed_fg.try_write().unwrap();
-            let dsp = &Rav1dBitDepthDSPContext::get(delayed_fg.out.p.bpc)
-                .as_ref()
-                .unwrap()
-                .fg;
-            match &mut delayed_fg.grain {
-                #[cfg(feature = "bitdepth_8")]
-                Grain::Bpc8(grain) => {
-                    rav1d_prep_grain::<BitDepth8>(
-                        dsp,
-                        &mut delayed_fg.out,
-                        &delayed_fg.in_0,
-                        grain,
-                    );
+            prepare_delayed_fg(ttd, task_thread_lock.as_mut().unwrap(), |delayed_fg| {
+                let dsp = &Rav1dBitDepthDSPContext::get(delayed_fg.out.p.bpc)
+                    .as_ref()
+                    .unwrap()
+                    .fg;
+                match &mut delayed_fg.grain {
+                    #[cfg(feature = "bitdepth_8")]
+                    Grain::Bpc8(grain) => {
+                        rav1d_prep_grain::<BitDepth8>(
+                            dsp,
+                            &mut delayed_fg.out,
+                            &delayed_fg.in_0,
+                            grain,
+                        );
+                    }
+                    #[cfg(feature = "bitdepth_16")]
+                    Grain::Bpc16(grain) => {
+                        rav1d_prep_grain::<BitDepth16>(
+                            dsp,
+                            &mut delayed_fg.out,
+                            &delayed_fg.in_0,
+                            grain,
+                        );
+                    }
                 }
-                #[cfg(feature = "bitdepth_16")]
-                Grain::Bpc16(grain) => {
-                    rav1d_prep_grain::<BitDepth16>(
-                        dsp,
-                        &mut delayed_fg.out,
-                        &delayed_fg.in_0,
-                        grain,
-                    );
-                }
-            }
-            delayed_fg.type_0 = TaskType::FgApply;
-            ttd.delayed_fg_exec.set(1);
+            });
         }
         TaskType::FgApply => {}
         _ => {
@@ -1455,4 +1470,24 @@ pub fn rav1d_worker_task(task_thread: Arc<Rav1dTaskContextTaskThread>) {
         }
     }
     drop(task_thread_lock.take().expect("thread lock was not held"));
+}
+
+#[test]
+fn delayed_fg_releases_task_lock_during_prep() {
+    let ttd = TaskThreadData::default();
+    ttd.delayed_fg.write().type_0 = TaskType::FgPrep;
+    let mut lock = ttd.lock.lock();
+    ttd.delayed_fg_exec.set(1);
+
+    let mut prepared = false;
+    prepare_delayed_fg(&ttd, &mut lock, |fg| {
+        let _queue = ttd.lock.try_lock().expect("queue locked during prep");
+        assert_eq!(ttd.delayed_fg_exec.get(), 0);
+        assert_eq!(fg.type_0, TaskType::FgPrep);
+        assert!(ttd.delayed_fg.try_read().is_none());
+        prepared = true;
+    });
+    assert!(prepared);
+    assert_eq!(ttd.delayed_fg_exec.get(), 1);
+    assert_eq!(ttd.delayed_fg.try_read().unwrap().type_0, TaskType::FgApply);
 }
