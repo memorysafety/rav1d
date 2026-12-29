@@ -127,18 +127,24 @@ impl Rav1dBitDepthDSPContext {
     }
 
     pub fn get(bpc: u8) -> Option<&'static Self> {
+        #[cfg(feature = "bitdepth_8")]
         static BPC8: OnceLock<Rav1dBitDepthDSPContext> = OnceLock::new();
+        #[cfg(feature = "bitdepth_16")]
         static BPC10: OnceLock<Rav1dBitDepthDSPContext> = OnceLock::new();
+        #[cfg(feature = "bitdepth_16")]
         static BPC12: OnceLock<Rav1dBitDepthDSPContext> = OnceLock::new();
         Some(match bpc {
+            #[cfg(feature = "bitdepth_8")]
             8 => BPC8.get_or_init(|| {
                 let flags = rav1d_get_cpu_flags();
                 Self::new::<BitDepth8>(flags, bpc)
             }),
+            #[cfg(feature = "bitdepth_16")]
             10 => BPC10.get_or_init(|| {
                 let flags = rav1d_get_cpu_flags();
                 Self::new::<BitDepth16>(flags, bpc)
             }),
+            #[cfg(feature = "bitdepth_16")]
             12 => BPC12.get_or_init(|| {
                 let flags = rav1d_get_cpu_flags();
                 Self::new::<BitDepth16>(flags, bpc)
@@ -152,7 +158,9 @@ impl Default for &'static Rav1dBitDepthDSPContext {
     fn default() -> Self {
         // Just need to choose one for default initialization, not an actual default,
         // but it doesn't hurt to initialize this slightly early.
-        Rav1dBitDepthDSPContext::get(8).unwrap()
+        Rav1dBitDepthDSPContext::get(8)
+            .or_else(|| Rav1dBitDepthDSPContext::get(10))
+            .unwrap()
     }
 }
 
