@@ -45,10 +45,10 @@ use crate::intra_edge::{EdgeFlags, EdgeIndex, IntraEdges};
 use crate::levels::{
     Av1Block, Av1BlockInter, Av1BlockInter1d, Av1BlockInter2d, Av1BlockInterNd, Av1BlockIntra,
     Av1BlockIntraInter, BlockLevel, BlockPartition, BlockSize, CompInterType, DrlProximity,
-    Filter2d, InterIntraPredMode, InterIntraType, MVJoint, MotionMode, Mv, SegmentId, TxfmSize,
-    CFL_PRED, DC_PRED, FILTER_PRED, GLOBALMV, GLOBALMV_GLOBALMV, NEARESTMV, NEARESTMV_NEARESTMV,
-    NEARMV, NEWMV, NEWMV_NEWMV, N_COMP_INTER_PRED_MODES, N_INTRA_PRED_MODES, N_UV_INTRA_PRED_MODES,
-    VERT_LEFT_PRED, VERT_PRED,
+    Filter2d, InterIntraPredMode, InterIntraType, InterPredMode, MVJoint, MotionMode, Mv,
+    SegmentId, TxfmSize, CFL_PRED, DC_PRED, FILTER_PRED, GLOBALMV, GLOBALMV_GLOBALMV, NEARESTMV,
+    NEARESTMV_NEARESTMV, NEARMV, NEWMV, NEWMV_NEWMV, N_COMP_INTER_PRED_MODES, N_INTRA_PRED_MODES,
+    N_UV_INTRA_PRED_MODES, VERT_LEFT_PRED, VERT_PRED,
 };
 use crate::lf_mask::{
     rav1d_calc_eih, rav1d_calc_lf_values, rav1d_create_lf_mask_inter, rav1d_create_lf_mask_intra,
@@ -68,7 +68,7 @@ use crate::qm::DAV1D_QM_TBL;
 use crate::recon::debug_block_info;
 use crate::refmvs::{
     rav1d_refmvs_find, rav1d_refmvs_init_frame, rav1d_refmvs_tile_sbrow_init, RefMvsBlock,
-    RefMvsFrame, RefMvsMvPair, RefMvsRefPair,
+    RefMvsFrame, RefMvsMvPair, RefMvsNeed, RefMvsPlan, RefMvsRefPair,
 };
 use crate::relaxed_atomic::RelaxedAtomic;
 use crate::tables::{
@@ -163,6 +163,20 @@ fn read_mv_component_diff(
         -diff
     } else {
         diff
+    }
+}
+
+fn read_single_inter_mode(ts_c: &mut Rav1dTileStateContext, ctx: i32) -> InterPredMode {
+    let msac = &mut ts_c.msac;
+    let mi = &mut ts_c.cdf.mi;
+    if !rav1d_msac_decode_bool_adapt(msac, &mut mi.newmv_mode[(ctx & 7) as usize]) {
+        NEWMV
+    } else if !rav1d_msac_decode_bool_adapt(msac, &mut mi.globalmv_mode[(ctx >> 3 & 1) as usize]) {
+        GLOBALMV
+    } else if rav1d_msac_decode_bool_adapt(msac, &mut mi.refmv_mode[(ctx >> 4 & 15) as usize]) {
+        NEARMV
+    } else {
+        NEARESTMV
     }
 }
 
@@ -2035,19 +2049,18 @@ fn decode_b_first_pass(
         // intra block copy
         let mut mvstack = [Default::default(); 8];
         let mut n_mvs = 0;
-        let mut ctx = 0;
         rav1d_refmvs_find(
             &t.rt,
             &f.rf,
             &mut mvstack,
             &mut n_mvs,
-            &mut ctx,
             [0, -1].into(),
             bs,
             intra_edge_flags,
             t.b.y,
             t.b.x,
             frame_hdr,
+            RefMvsPlan::Eager,
         );
 
         let mut r#ref = if mvstack[0].mv.mv[0] != Mv::ZERO {
@@ -2271,19 +2284,18 @@ fn decode_b_first_pass(
 
             let mut mvstack = [Default::default(); 8];
             let mut n_mvs = 0;
-            let mut ctx = 0;
             rav1d_refmvs_find(
                 &t.rt,
                 &f.rf,
                 &mut mvstack,
                 &mut n_mvs,
-                &mut ctx,
                 [r#ref[0] + 1, r#ref[1] + 1].into(),
                 bs,
                 intra_edge_flags,
                 t.b.y,
                 t.b.x,
                 frame_hdr,
+                RefMvsPlan::Skip,
             );
 
             let mut mv1d = mvstack[0].mv.mv;
@@ -2388,26 +2400,37 @@ fn decode_b_first_pass(
             let mut mvstack = [Default::default(); 8];
             let mut n_mvs = 0;
             let mut ctx = 0;
+            let debug = debug_block_info!(f, t.b);
+            let mut inter_mode = NEARESTMV_NEARESTMV;
             rav1d_refmvs_find(
                 &t.rt,
                 &f.rf,
                 &mut mvstack,
                 &mut n_mvs,
-                &mut ctx,
                 [r#ref[0] + 1, r#ref[1] + 1].into(),
                 bs,
                 intra_edge_flags,
                 t.b.y,
                 t.b.x,
                 frame_hdr,
+                RefMvsPlan::Parse(&mut |mode_ctx| {
+                    ctx = mode_ctx;
+                    inter_mode = rav1d_msac_decode_symbol_adapt8(
+                        &mut ts_c.msac,
+                        &mut ts_c.cdf.mi.comp_inter_mode[ctx as usize],
+                        N_COMP_INTER_PRED_MODES as u8 - 1,
+                    );
+                    let im = DAV1D_COMP_INTER_PRED_MODES[inter_mode as usize];
+                    if debug || inter_mode == NEWMV_NEWMV || im.contains(&NEARMV) {
+                        RefMvsNeed::Full
+                    } else if inter_mode == GLOBALMV_GLOBALMV {
+                        RefMvsNeed::Context
+                    } else {
+                        RefMvsNeed::First
+                    }
+                }),
             );
-
-            let inter_mode = rav1d_msac_decode_symbol_adapt8(
-                &mut ts_c.msac,
-                &mut ts_c.cdf.mi.comp_inter_mode[ctx as usize],
-                N_COMP_INTER_PRED_MODES as u8 - 1,
-            );
-            if debug_block_info!(f, t.b) {
+            if debug {
                 println!(
                     "Post-compintermode[{},ctx={},n_mvs={}]: r={}",
                     inter_mode, ctx, n_mvs, ts_c.msac.rng,
@@ -2679,44 +2702,43 @@ fn decode_b_first_pass(
 
             let mut mvstack = [Default::default(); 8];
             let mut n_mvs = 0;
-            let mut ctx = 0;
-            rav1d_refmvs_find(
-                &t.rt,
-                &f.rf,
-                &mut mvstack,
-                &mut n_mvs,
-                &mut ctx,
-                RefMvsRefPair {
-                    r#ref: [r#ref[0] + 1, -1],
-                },
-                bs,
-                intra_edge_flags,
-                t.b.y,
-                t.b.x,
-                frame_hdr,
-            );
 
-            // mode parsing and mv derivation from ref_mvs
-            let inter_mode;
+            // Segment features can force GLOBALMV without any mode symbols.
+            let forced = seg.is_some_and(|s| s.skip != 0 || s.globalmv != 0);
+            let debug = debug_block_info!(f, t.b);
+            let mut inter_mode = GLOBALMV;
+            if !forced || debug {
+                rav1d_refmvs_find(
+                    &t.rt,
+                    &f.rf,
+                    &mut mvstack,
+                    &mut n_mvs,
+                    RefMvsRefPair {
+                        r#ref: [r#ref[0] + 1, -1],
+                    },
+                    bs,
+                    intra_edge_flags,
+                    t.b.y,
+                    t.b.x,
+                    frame_hdr,
+                    RefMvsPlan::Parse(&mut |ctx| {
+                        if !forced {
+                            inter_mode = read_single_inter_mode(ts_c, ctx);
+                        }
+                        if debug || inter_mode == NEARMV || inter_mode == NEWMV {
+                            RefMvsNeed::Full
+                        } else if inter_mode == GLOBALMV {
+                            RefMvsNeed::Context
+                        } else {
+                            RefMvsNeed::First
+                        }
+                    }),
+                );
+            }
             let mut mv1d0;
             let mut drl_idx;
-            if seg
-                .map(|seg| seg.skip != 0 || seg.globalmv != 0)
-                .unwrap_or(false)
-                || rav1d_msac_decode_bool_adapt(
-                    &mut ts_c.msac,
-                    &mut ts_c.cdf.mi.newmv_mode[(ctx & 7) as usize],
-                )
-            {
-                if seg
-                    .map(|seg| seg.skip != 0 || seg.globalmv != 0)
-                    .unwrap_or(false)
-                    || !rav1d_msac_decode_bool_adapt(
-                        &mut ts_c.msac,
-                        &mut ts_c.cdf.mi.globalmv_mode[(ctx >> 3 & 1) as usize],
-                    )
-                {
-                    inter_mode = GLOBALMV;
+            if inter_mode != NEWMV {
+                if inter_mode == GLOBALMV {
                     mv1d0 = get_gmv_2d(
                         &frame_hdr.gmv[r#ref[0] as usize],
                         t.b.x,
@@ -2732,12 +2754,7 @@ fn decode_b_first_pass(
                     drl_idx = Default::default();
                 } else {
                     has_subpel_filter = true;
-                    if rav1d_msac_decode_bool_adapt(
-                        &mut ts_c.msac,
-                        &mut ts_c.cdf.mi.refmv_mode[(ctx >> 4 & 15) as usize],
-                    ) {
-                        // `Nearer`, `Near` or `Nearish`
-                        inter_mode = NEARMV;
+                    if inter_mode == NEARMV {
                         drl_idx = DrlProximity::Nearer;
                         if n_mvs > 2 {
                             // `Nearer`, `Near` or `Nearish`
@@ -2761,7 +2778,6 @@ fn decode_b_first_pass(
                             }
                         }
                     } else {
-                        inter_mode = NEARESTMV;
                         drl_idx = DrlProximity::Nearest;
                     }
                     mv1d0 = mvstack[drl_idx as usize].mv.mv[0];
@@ -2778,7 +2794,6 @@ fn decode_b_first_pass(
                 }
             } else {
                 has_subpel_filter = true;
-                inter_mode = NEWMV;
                 drl_idx = DrlProximity::Nearest;
                 if n_mvs > 1 {
                     // `Nearer`, `Near` or `Nearish`
