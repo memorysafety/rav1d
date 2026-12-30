@@ -334,7 +334,7 @@ fn inv_txfm_add_wht_wht_4x4_rust<BD: BitDepth>(
 ))]
 macro_rules! assign_itx_fn {
     ($c:ident, $BD:ty, $w:literal, $h:literal, $type:ident, $type_enum:ident, $ext:ident) => {{
-        use paste::paste;
+        use pastey::paste;
 
         let tx = TxfmSize::from_wh($w, $h) as usize;
 
@@ -348,7 +348,7 @@ macro_rules! assign_itx_fn {
 #[cfg(all(feature = "asm", any(target_arch = "x86", target_arch = "x86_64")))]
 macro_rules! assign_itx_bpc_fn {
     ($c:ident, $w:literal, $h:literal, $type:ident, $type_enum:ident, $bpc:literal bpc, $ext:ident) => {{
-        use paste::paste;
+        use pastey::paste;
 
         let tx = TxfmSize::from_wh($w, $h) as usize;
 

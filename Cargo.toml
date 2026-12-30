@@ -25,7 +25,7 @@ bitflags = "2.4.0"
 cfg-if = "1.0.0"
 libc = "0.2"
 parking_lot = "0.12.2"
-paste = "1.0.14"
+pastey = "0.2"
 raw-cpuid = "11.0.1"
 static_assertions = "1.1.0"
 # `strum::EnumCount` is implemented for public enums,
