@@ -427,7 +427,7 @@ pub type LeftPixelRow2px<Pixel> = [Pixel; 2];
 ))]
 macro_rules! bd_fn {
     ($decl_fn:path, $BD:ty, $name:ident, $asm:ident) => {{
-        use paste::paste;
+        use pastey::paste;
         use $crate::include::common::bitdepth::BPC;
 
         paste! {
@@ -461,7 +461,7 @@ macro_rules! bpc_fn {
     }};
 
     ($decl_fn:path, $bpc:literal bpc, $name:ident, $asm:ident) => {{
-        use paste::paste;
+        use pastey::paste;
 
         paste! {
             $decl_fn!(fn [<dav1d_ $name _ $bpc bpc_ $asm>])

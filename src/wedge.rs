@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 
-use paste::paste;
+use pastey::paste;
 use strum::EnumCount;
 
 use crate::align::{Align16, Align32, Align64};
