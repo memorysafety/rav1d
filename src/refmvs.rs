@@ -421,9 +421,9 @@ impl splat_mv::Fn {
             for i in 0..len {
                 let ri = r_indices[i];
                 let ptr = if ri < in_bounds_end {
-                    // SAFETY: `ri + bx4 + bw4 <= r_len`, so `r_ptr.add(ri)` is in bounds,
+                    // `ri + bx4 + bw4 <= r_len`, so this is in bounds,
                     // as is the `[bx4..][..bw4]` range that `splat_mv` will access from it.
-                    unsafe { r_ptr.add(ri) }
+                    r_ptr.wrapping_add(ri)
                 } else {
                     assert!(ri >= pad_start);
                     ptr::null_mut()
@@ -1740,7 +1740,7 @@ unsafe extern "C" fn splat_mv_c(
     // SAFETY: Length sliced in `splat_mv::Fn::call`.
     let rr = unsafe { slice::from_raw_parts_mut(rr, bh4) };
     let rr = rr.into_iter().map(|&mut r| {
-        // SAFETY: `r` is from `rf.r.index_mut((ri + bx4.., ..bw4)).as_mut_ptr().sub(bx4)` in `splat_mv::Fn::call`.
+        // SAFETY: `splat_mv::Fn::call` checked that `r[bx4..][..bw4]` is in bounds of `rf.r`.
         unsafe { slice::from_raw_parts_mut(r.add(bx4), bw4) }
     });
     splat_mv_rust(rr, rmv)
