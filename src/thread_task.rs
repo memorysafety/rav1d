@@ -490,8 +490,9 @@ pub(crate) fn rav1d_task_create_tile_sbrow(
             };
             pending_tasks.push(t);
         }
+        // `merge_pending_frame` relies on this being set while holding the lock.
+        tasks.pending_tasks_merge.store(true, Ordering::SeqCst);
     }
-    tasks.pending_tasks_merge.store(true, Ordering::SeqCst);
     fc.task_thread.init_done.store(1, Ordering::SeqCst);
     Ok(())
 }
