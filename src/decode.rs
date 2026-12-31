@@ -1256,21 +1256,19 @@ fn decode_b_second_pass(
 ///
 /// This is kept tiny and the passes out of line so that
 /// the second pass doesn't pay for the first pass's large prologue.
-fn decode_b(
+fn decode_b<P: FrameThreadPass>(
     c: &Rav1dContext,
     t: &mut Rav1dTaskContext,
     f: &SbFrame,
-    pass: &mut FrameThreadPassState,
+    pass: &mut P,
     bl: BlockLevel,
     bs: BlockSize,
     bp: BlockPartition,
     intra_edge_flags: EdgeFlags,
 ) -> Result<(), ()> {
-    match pass {
-        FrameThreadPassState::First(ts_c) => {
-            decode_b_first_pass(c, t, f, ts_c, bl, bs, bp, intra_edge_flags)
-        }
-        FrameThreadPassState::Second => decode_b_second_pass(t, f, bs, intra_edge_flags),
+    match pass.ts_c() {
+        Some(ts_c) => decode_b_first_pass(c, t, f, ts_c, bl, bs, bp, intra_edge_flags),
+        None => decode_b_second_pass(t, f, bs, intra_edge_flags),
     }
 }
 
@@ -3514,16 +3512,38 @@ fn decode_b_first_pass(
     Ok(())
 }
 
-enum FrameThreadPassState<'a> {
-    First(&'a mut Rav1dTileStateContext),
-    Second,
+/// The pass that [`decode_sb`] and [`decode_b`] are called for.
+///
+/// This is a type parameter instead of an argument so that each pass gets its own copy of them,
+/// which doesn't have to check for the pass again for every block.
+trait FrameThreadPass {
+    /// The entropy decoding context, which only the first pass (or the only one) has.
+    fn ts_c(&mut self) -> Option<&mut Rav1dTileStateContext>;
 }
 
-fn decode_sb(
+/// Everything but frame threading's second (reconstruction) pass.
+impl FrameThreadPass for Rav1dTileStateContext {
+    #[inline(always)]
+    fn ts_c(&mut self) -> Option<&mut Rav1dTileStateContext> {
+        Some(self)
+    }
+}
+
+/// Frame threading's second (reconstruction) pass.
+struct SecondPass;
+
+impl FrameThreadPass for SecondPass {
+    #[inline(always)]
+    fn ts_c(&mut self) -> Option<&mut Rav1dTileStateContext> {
+        None
+    }
+}
+
+fn decode_sb<P: FrameThreadPass>(
     c: &Rav1dContext,
     t: &mut Rav1dTaskContext,
     f: &SbFrame,
-    pass: &mut FrameThreadPassState,
+    pass: &mut P,
     bl: BlockLevel,
     edge_index: EdgeIndex,
 ) -> Result<(), ()> {
@@ -3546,8 +3566,8 @@ fn decode_sb(
     let bp;
     let mut bx8 = 0;
     let mut by8 = 0;
-    let ctx = match pass {
-        FrameThreadPassState::First(ts_c) => {
+    let ctx = match pass.ts_c() {
+        Some(ts_c) => {
             #[expect(clippy::overly_complex_bool_expr, reason = "used for debugging")]
             if false && bl == BlockLevel::Bl64x64 {
                 println!(
@@ -3557,9 +3577,9 @@ fn decode_sb(
             }
             bx8 = (t.b.x & 31) >> 1;
             by8 = (t.b.y & 31) >> 1;
-            Some((get_partition_ctx(ta, &t.l, bl, by8, bx8), &mut **ts_c))
+            Some((get_partition_ctx(ta, &t.l, bl, by8, bx8), ts_c))
         }
-        FrameThreadPassState::Second => None,
+        None => None,
     };
 
     {
@@ -3736,17 +3756,21 @@ fn decode_sb(
         }
     }
 
-    if matches!(pass, FrameThreadPassState::First(_))
-        && (bp != BlockPartition::Split || bl == BlockLevel::Bl8x8)
-    {
+    if pass.ts_c().is_some() && (bp != BlockPartition::Split || bl == BlockLevel::Bl8x8) {
         // `hsz == 16 >> bl`, so its base-2 logarithm is `4 - bl`.
         // Both directions have the same length, so dispatch on it only once.
-        CaseSet::<16, false>::one_log2((), 4 - bl as u8, bx8 as usize, |case, ()| {
-            let part_ctx = |dir: usize| DAV1D_AL_PART_CTX[dir][bl as usize][bp as usize];
-            case.set_disjoint(&ta.partition, part_ctx(0));
-            case.with_offset(by8 as usize)
-                .set_disjoint(&t.l.partition, part_ctx(1));
-        });
+        CaseSet::<16, false>::one_log2(
+            (),
+            4 - bl as u8,
+            bx8 as usize,
+            #[inline(always)]
+            |case, ()| {
+                let part_ctx = |dir: usize| DAV1D_AL_PART_CTX[dir][bl as usize][bp as usize];
+                case.set_disjoint(&ta.partition, part_ctx(0));
+                case.with_offset(by8 as usize)
+                    .set_disjoint(&t.l.partition, part_ctx(1));
+            },
+        );
     }
 
     Ok(())
@@ -3755,11 +3779,11 @@ fn decode_sb(
 /// [`decode_sb`] for blocks that cross the right and/or bottom frame edge.
 #[cold]
 #[inline(never)]
-fn decode_sb_frame_edge(
+fn decode_sb_frame_edge<P: FrameThreadPass>(
     c: &Rav1dContext,
     t: &mut Rav1dTaskContext,
     f: &SbFrame,
-    pass: &mut FrameThreadPassState,
+    pass: &mut P,
     bl: BlockLevel,
     edge_index: EdgeIndex,
 ) -> Result<(), ()> {
@@ -3791,8 +3815,8 @@ fn decode_sb_frame_edge(
     let bp;
     let mut bx8 = 0;
     let mut by8 = 0;
-    let ctx = match pass {
-        FrameThreadPassState::First(ts_c) => {
+    let ctx = match pass.ts_c() {
+        Some(ts_c) => {
             #[expect(clippy::overly_complex_bool_expr, reason = "used for debugging")]
             if false && bl == BlockLevel::Bl64x64 {
                 println!(
@@ -3802,9 +3826,9 @@ fn decode_sb_frame_edge(
             }
             bx8 = (t.b.x & 31) >> 1;
             by8 = (t.b.y & 31) >> 1;
-            Some((get_partition_ctx(ta, &t.l, bl, by8, bx8), &mut **ts_c))
+            Some((get_partition_ctx(ta, &t.l, bl, by8, bx8), ts_c))
         }
-        FrameThreadPassState::Second => None,
+        None => None,
     };
 
     if have_h_split {
@@ -3921,9 +3945,7 @@ fn decode_sb_frame_edge(
         }
     }
 
-    if matches!(pass, FrameThreadPassState::First(_))
-        && (bp != BlockPartition::Split || bl == BlockLevel::Bl8x8)
-    {
+    if pass.ts_c().is_some() && (bp != BlockPartition::Split || bl == BlockLevel::Bl8x8) {
         // `hsz == 16 >> bl`, so its base-2 logarithm is `4 - bl`.
         // Both directions have the same length, so dispatch on it only once.
         CaseSet::<16, false>::one_log2((), 4 - bl as u8, bx8 as usize, |case, ()| {
@@ -4296,7 +4318,7 @@ pub(crate) fn rav1d_decode_tile_sbrow(
                 c,
                 t,
                 &SbFrame::new(f, t),
-                &mut FrameThreadPassState::Second,
+                &mut SecondPass,
                 root_bl,
                 EdgeIndex::root(),
             )?;
@@ -4407,14 +4429,7 @@ pub(crate) fn rav1d_decode_tile_sbrow(
                 lr_cell.set(lr);
             }
         }
-        decode_sb(
-            c,
-            t,
-            &SbFrame::new(f, t),
-            &mut FrameThreadPassState::First(ts_c),
-            root_bl,
-            EdgeIndex::root(),
-        )?;
+        decode_sb(c, t, &SbFrame::new(f, t), ts_c, root_bl, EdgeIndex::root())?;
         if t.b.x & 16 != 0 || f.seq_hdr().sb128 != 0 {
             t.a += 1;
             t.lf_mask = t.lf_mask.map(|i| i + 1);
