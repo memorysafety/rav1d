@@ -1311,6 +1311,7 @@ fn decode_b_first_pass(
 
     let ts = &f.ts[t.ts];
     let ta = &f.a[t.a];
+    let lf_mask = &f.lf.mask[t.lf_mask.unwrap()];
     let bd_fn = f.bd_fn();
     let b_dim = bs.dimensions();
     let bx4 = t.b.x & 31;
@@ -1510,7 +1511,7 @@ fn decode_b_first_pass(
         } else {
             0
         } as usize;
-        let cdef_idx = &f.lf.mask[t.lf_mask.unwrap()].cdef_idx;
+        let cdef_idx = &lf_mask.cdef_idx;
         let cur_idx = t.cur_sb_cdef_idx + idx;
         if cdef_idx[cur_idx].get() == -1 {
             let v = rav1d_msac_decode_bools(&mut ts_c.msac, frame_hdr.cdef.n_bits) as i8;
@@ -1957,7 +1958,7 @@ fn decode_b_first_pass(
             let mut a_uv_guard;
             let mut l_uv_guard;
             rav1d_create_lf_mask_intra(
-                &f.lf.mask[t.lf_mask.unwrap()],
+                lf_mask,
                 &f.lf.level,
                 f.b4_stride,
                 &lflvl[b.seg_id.get()],
@@ -3157,7 +3158,7 @@ fn decode_b_first_pass(
             let mut a_uv_guard;
             let mut l_uv_guard;
             rav1d_create_lf_mask_inter(
-                &f.lf.mask[t.lf_mask.unwrap()],
+                lf_mask,
                 &f.lf.level,
                 f.b4_stride,
                 // In C, the inner dimensions (`ref`, `is_gmv`) are offset,
@@ -3256,9 +3257,7 @@ fn decode_b_first_pass(
     if b.skip == 0 {
         let mask = !0u32 >> 32 - bw4 << (bx4 & 15);
         let bx_idx = (bx4 & 16) >> 4;
-        for noskip_mask in &f.lf.mask[t.lf_mask.unwrap()].noskip_mask[by4 as usize >> 1..]
-            [..(bh4 as usize + 1) / 2]
-        {
+        for noskip_mask in &lf_mask.noskip_mask[by4 as usize >> 1..][..(bh4 as usize + 1) / 2] {
             noskip_mask[bx_idx as usize].update(|it| it | mask as u16);
             if bw4 == 32 {
                 // this should be mask >> 16, but it's 0xffffffff anyway

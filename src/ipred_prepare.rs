@@ -221,7 +221,7 @@ pub fn rav1d_prepare_intra_edges<BD: BitDepth>(
     topleft_out_offset: usize, // position of top-left sample in `topleft_out`
     bd: BD,
 ) -> IntraPredMode {
-    assert!(y < h && x < w);
+    debug_assert!(y < h && x < w);
 
     let bitdepth = bd.bitdepth();
     let stride = dst.pixel_stride::<BD>();

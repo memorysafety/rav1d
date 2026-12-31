@@ -1057,7 +1057,7 @@ pub(crate) fn rav1d_refmvs_find(
     let mut tgmv = [Mv::default(); 2];
 
     *cnt = 0;
-    assert!(
+    debug_assert!(
         r#ref.r#ref[0] >= 0 && r#ref.r#ref[0] <= 8 && r#ref.r#ref[1] >= -1 && r#ref.r#ref[1] <= 8
     );
     if r#ref.r#ref[0] > 0 {

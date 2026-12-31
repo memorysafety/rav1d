@@ -19,12 +19,13 @@ use crate::include::common::dump::{ac_dump, coef_dump, hex_dump, hex_dump_pic};
 use crate::include::common::intops::{apply_sign64, clip, ulog2};
 use crate::include::dav1d::dav1d::Rav1dInloopFilterType;
 use crate::include::dav1d::headers::{
-    Rav1dPixelLayout, Rav1dPixelLayoutSubSampled, Rav1dWarpedMotionParams, Rav1dWarpedMotionType,
+    Rav1dFrameHeader, Rav1dPixelLayout, Rav1dPixelLayoutSubSampled, Rav1dWarpedMotionParams,
+    Rav1dWarpedMotionType,
 };
 use crate::include::dav1d::picture::{Rav1dPictureDataComponent, Rav1dPictureDataComponentOffset};
 use crate::internal::{
-    Bxy, Cf, CodedBlockInfo, Rav1dContext, Rav1dFrameData, Rav1dTaskContext, Rav1dTileStateContext,
-    ScratchEmuEdge, TaskContextScratch, TileStateRef,
+    Bxy, Cf, CodedBlockInfo, Rav1dContext, Rav1dFrameData, Rav1dTaskContext, Rav1dTileState,
+    Rav1dTileStateContext, ScratchEmuEdge, TaskContextScratch, TileStateRef,
 };
 use crate::intra_edge::EdgeFlags;
 use crate::ipred_prepare::{rav1d_prepare_intra_edges, sm_flag, sm_uv_flag};
@@ -42,7 +43,6 @@ use crate::msac::{
     rav1d_msac_decode_symbol_adapt8, MsacContext,
 };
 use crate::picture::Rav1dThreadPicture;
-use crate::pixels::Pixels as _;
 use crate::scan::DAV1D_SCANS;
 use crate::strided::Strided as _;
 use crate::tables::{
@@ -512,8 +512,8 @@ fn get_lo_ctx(
 /// Set `lens[i]` bytes at `offsets[i]` of `bufs[i]` to `val`
 /// (see [`small_memset`] for how `UP_TO` and `WITH_DEFAULT` are used).
 ///
-/// For a single `set_disjoint` per `dir`, this is more compact than [`CaseSet::many`],
-/// as the bounds check is done once per `buf` instead of once per length case.
+/// The length is dispatched on first, so that each case checks and writes
+/// a range with a constant length, instead of also checking the length again.
 #[inline(always)]
 fn case_set_disjoint<const UP_TO: usize, const WITH_DEFAULT: bool, T>(
     bufs: [&DisjointMut<T>; 2],
@@ -523,16 +523,20 @@ fn case_set_disjoint<const UP_TO: usize, const WITH_DEFAULT: bool, T>(
 ) where
     T: AsMutPtr<Target = u8>,
 {
-    for i in 0..2 {
-        let mut buf = bufs[i].index_mut(offsets[i]..offsets[i] + lens[i]);
-        small_memset::<u8, UP_TO, WITH_DEFAULT>(&mut *buf, val);
-    }
+    CaseSet::<UP_TO, WITH_DEFAULT>::many(
+        bufs,
+        lens,
+        offsets,
+        #[inline(always)]
+        |case, buf| case.set_disjoint(buf, val),
+    );
 }
 
 #[inline(always)]
 fn decode_coefs<BD: BitDepth>(
     f: &Rav1dFrameData,
-    ts: usize,
+    frame_hdr: &Rav1dFrameHeader,
+    ts: &Rav1dTileState,
     ts_c: &mut Rav1dTileStateContext,
     scratch: &mut TaskContextScratch,
     t_cf: &mut Cf,
@@ -549,9 +553,7 @@ fn decode_coefs<BD: BitDepth>(
     let dc_sign_ctx;
     let dc_sign;
     let mut dc_dq;
-    let ts = &f.ts[ts];
     let chroma = plane != 0;
-    let frame_hdr = &***f.frame_hdr.as_ref().unwrap();
     let lossless = frame_hdr.segmentation.lossless[b.seg_id.get()];
     let t_dim = &DAV1D_TXFM_DIMENSIONS[tx as usize];
     let dbg = false;
@@ -1473,8 +1475,9 @@ fn read_coef_tree<BD: BitDepth>(
             } else {
                 CfSelect::Task
             };
-        if t.frame_thread.pass != 2 {
-            let ts_c = ts_c.as_deref_mut().unwrap();
+        let ts = &f.ts[t.ts];
+        // Only pass 2 has no `ts_c`.
+        if let Some(ts_c) = ts_c.as_deref_mut() {
             {
                 // Keep these borrowed until `cf_ctx` has been written back below,
                 // so that the ctx is looked up and bounds checked only once.
@@ -1482,7 +1485,8 @@ fn read_coef_tree<BD: BitDepth>(
                 let mut l_lcoef = t.l.lcoef.index_mut(by4..by4 + txh as usize);
                 eob = decode_coefs::<BD>(
                     f,
-                    t.ts,
+                    f.frame_hdr(),
+                    ts,
                     ts_c,
                     &mut t.scratch,
                     &mut t.cf,
@@ -1636,6 +1640,7 @@ fn read_coef_blocks<BD: BitDepth>(
     }
 
     let ts = &f.ts[t.ts];
+    let frame_hdr = f.frame_hdr();
     let w4 = cmp::min(bw4 as c_int, f.bw - t.b.x) as u8;
     let h4 = cmp::min(bh4 as c_int, f.bh - t.b.y) as u8;
     let cw4 = w4 + ss_hor >> ss_hor;
@@ -1694,7 +1699,8 @@ fn read_coef_blocks<BD: BitDepth>(
                             }));
                             let eob = decode_coefs::<BD>(
                                 f,
-                                t.ts,
+                                frame_hdr,
+                                ts,
                                 ts_c,
                                 &mut t.scratch,
                                 &mut t.cf,
@@ -1772,7 +1778,8 @@ fn read_coef_blocks<BD: BitDepth>(
                         let cf_idx = ts.frame_thread[1].cf.get();
                         let eob = decode_coefs::<BD>(
                             f,
-                            t.ts,
+                            frame_hdr,
+                            ts,
                             ts_c,
                             &mut t.scratch,
                             &mut t.cf,
@@ -1915,7 +1922,6 @@ fn mc_unscaled<BD: BitDepth>(
 ) {
     let bd = BD::from_c(f.bitdepth_max);
     let ref_data = &refp.p.data.as_ref().unwrap().data;
-    let cur_data = &f.cur.data.as_ref().unwrap().data;
     let h_mul = 4 >> ss_hor;
     let v_mul = 4 >> ss_ver;
     let mvx = mv.x as c_int;
@@ -1929,7 +1935,9 @@ fn mc_unscaled<BD: BitDepth>(
     let w;
     let h;
 
-    if !ref_data[0].ref_eq(&cur_data[0]) {
+    // Only intra block copy, which can't be combined with super resolution,
+    // references the current picture.
+    if !ptr::eq(refp, &f.sr_cur) {
         w = f.cur.p.w + ss_hor >> ss_hor;
         h = f.cur.p.h + ss_ver >> ss_ver;
     } else {
@@ -2433,6 +2441,7 @@ fn recon_b_intra<BD: BitDepth>(
     let cur_data = &f.cur.data.as_ref().unwrap().data;
     let ts = &f.ts[t.ts];
     let a_ctx = &f.a[t.a];
+    let frame_hdr = f.frame_hdr();
 
     let bx4 = t.b.x & 31;
     let by4 = t.b.y & 31;
@@ -2638,7 +2647,8 @@ fn recon_b_intra<BD: BitDepth>(
                             let l_start = (by4 + y) as usize;
                             eob = decode_coefs::<BD>(
                                 f,
-                                t.ts,
+                                frame_hdr,
+                                ts,
                                 ts_c.as_deref_mut().unwrap(),
                                 &mut t.scratch,
                                 &mut t.cf,
@@ -3004,7 +3014,8 @@ fn recon_b_intra<BD: BitDepth>(
                                 let l_ccoef = &t.l.ccoef[pl];
                                 eob = decode_coefs::<BD>(
                                     f,
-                                    t.ts,
+                                    frame_hdr,
+                                    ts,
                                     ts_c.as_deref_mut().unwrap(),
                                     &mut t.scratch,
                                     &mut t.cf,
@@ -3853,6 +3864,7 @@ fn recon_b_inter<BD: BitDepth>(
     let uvtx = &DAV1D_TXFM_DIMENSIONS[b.uvtx as usize];
     let ytx = &DAV1D_TXFM_DIMENSIONS[inter.max_ytx as usize];
     let tx_split = [inter.tx_split0 as u16, inter.tx_split1];
+    let a_ctx = &f.a[t.a];
 
     for init_y in (0..bh4).step_by(16) {
         for init_x in (0..bw4).step_by(16) {
@@ -3929,13 +3941,14 @@ fn recon_b_inter<BD: BitDepth>(
                                 let mut cf_ctx = 0;
                                 txtp = t.scratch.inter_intra().ac_txtp_map.txtp_map()
                                     [((by4 + (y << ss_ver)) * 32 + bx4 + (x << ss_hor)) as usize];
-                                let a_ccoef = &f.a[t.a].ccoef[pl];
+                                let a_ccoef = &a_ctx.ccoef[pl];
                                 let a_start = (cbx4 + x) as usize;
                                 let l_ccoef = &t.l.ccoef[pl];
                                 let l_start = (cby4 + y) as usize;
                                 eob = decode_coefs::<BD>(
                                     f,
-                                    t.ts,
+                                    frame_hdr,
+                                    ts,
                                     ts_c.as_deref_mut().unwrap(),
                                     &mut t.scratch,
                                     &mut t.cf,

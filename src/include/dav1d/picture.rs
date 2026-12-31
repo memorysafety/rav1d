@@ -384,7 +384,7 @@ impl<'a> Rav1dPictureDataComponentOffset<'a> {
     /// Bounds check `height` rows of `width` pixels once,
     /// where row `i` starts at `self + i * self.pixel_stride()`,
     /// so that blocks of pixels in these rows can then be read
-    /// with only a check of their columns (see [`PixelRows::copy_cols_to`]).
+    /// with only a check of their columns (see [`PixelBlocks::copy_to`]).
     #[inline] // Inline to see bounds checks in order to potentially elide them.
     #[cfg_attr(debug_assertions, track_caller)]
     pub fn rows<BD: BitDepth>(&self, height: usize, width: usize) -> PixelRows<'a, BD> {
@@ -451,47 +451,51 @@ pub struct PixelRows<'a, BD: BitDepth> {
     width: usize,
 }
 
-impl<'a, BD: BitDepth> PixelRows<'a, BD> {
+/// [`PixelRows`] that blocks of `W`x`H` pixels can be copied out of
+/// with a single check of their column.
+pub struct PixelBlocks<'a, BD: BitDepth, const W: usize, const H: usize> {
+    /// Has at least `H` rows of at least `last_x + W` pixels.
+    rows: PixelRows<'a, BD>,
+
+    /// The last column that `W` pixels can be read at.
+    last_x: usize,
+}
+
+impl<'a, BD: BitDepth, const W: usize, const H: usize> PixelBlocks<'a, BD, W, H> {
     /// Copy the `W` pixels starting at column `x` from each of the first `H` rows into `dst`.
     ///
     /// This is equivalent to `dst[i] = (first + i * stride + x).slice::<BD>(W)` for each row,
     /// but as the rows have already been bounds checked,
-    /// only the columns (and number of rows) are checked here.
+    /// only the column is checked here.
     #[inline] // Inline to see bounds checks in order to potentially elide them.
     #[cfg_attr(debug_assertions, track_caller)]
-    pub fn copy_cols_to<const W: usize, const H: usize>(
-        &self,
-        x: usize,
-        dst: &mut [[BD::Pixel; W]; H],
-    ) {
+    pub fn copy_to(&self, x: usize, dst: &mut [[BD::Pixel; W]; H]) {
         #[cold]
         #[inline(never)]
         #[cfg_attr(debug_assertions, track_caller)]
-        fn out_of_bounds(x: usize, [w, h]: [usize; 2], [width, height]: [usize; 2]) -> ! {
-            panic!(
-                "{h} rows of {w} pixels at column {x} \
-                out of range for {height} rows of {width} pixels"
-            );
+        fn out_of_bounds(x: usize, last_x: usize) -> ! {
+            panic!("column {x} out of range for block columns up to {last_x}");
         }
 
-        let in_bounds = H <= self.height && x.checked_add(W).is_some_and(|end| end <= self.width);
-        if !in_bounds {
-            out_of_bounds(x, [W, H], [self.width, self.height]);
+        if x > self.last_x {
+            out_of_bounds(x, self.last_x);
         }
+        let rows = &self.rows;
         if cfg!(debug_assertions) {
             // Check disjointness of each row in debug mode.
             for i in 0..H {
-                let _ = &*(self.first + (i as isize * self.stride + x as isize)).slice::<BD>(W);
+                let _ = &*(rows.first + (i as isize * rows.stride + x as isize)).slice::<BD>(W);
             }
         }
         for (i, row) in dst.iter_mut().enumerate() {
-            let row_ptr = self.ptr.wrapping_offset(i as isize * self.stride);
-            // SAFETY: `i < H <= self.height`, so by the invariant of `self.ptr`
+            let row_ptr = rows.ptr.wrapping_offset(i as isize * rows.stride);
+            // SAFETY: `i < H <= rows.height`, so by the invariant of `rows.ptr`
             // (established by the bounds check in `Rav1dPictureDataComponentOffset::rows`),
-            // the `self.width` pixels starting at `row_ptr` are in bounds
-            // of the allocation `self.ptr` was derived from, which is still allocated since
-            // `self.first.data` borrows it for `'a`. `x + W <= self.width` was checked above,
-            // so the `W` pixels read starting at column `x` of that row are in bounds, too.
+            // the `rows.width` pixels starting at `row_ptr` are in bounds
+            // of the allocation `rows.ptr` was derived from, which is still allocated since
+            // `rows.first.data` borrows it for `'a`. `x <= self.last_x` was checked above,
+            // so `x + W <= rows.width` and the `W` pixels read starting at column `x`
+            // of that row are in bounds, too.
             // These are the same ranges that are otherwise read through
             // [`Rav1dPictureDataComponentOffset::slice`]
             // (and are checked for overlapping borrows that way in debug mode above).
@@ -500,9 +504,17 @@ impl<'a, BD: BitDepth> PixelRows<'a, BD> {
             *row = unsafe { row_ptr.add(x).cast::<[BD::Pixel; W]>().read_unaligned() };
         }
     }
+}
 
-    /// The same as [`Self::copy_cols_to`],
-    /// except that the number of rows, `dst.len()`, is not known at compile time.
+impl<'a, BD: BitDepth> PixelRows<'a, BD> {
+    /// Check once that these rows have room for blocks of `W`x`H` pixels.
+    pub fn blocks<const W: usize, const H: usize>(self) -> PixelBlocks<'a, BD, W, H> {
+        assert!(H <= self.height);
+        let last_x = self.width.checked_sub(W).unwrap();
+        PixelBlocks { rows: self, last_x }
+    }
+
+    /// Copy the `W` pixels starting at column `x` from each of the first `dst.len()` rows into `dst`.
     #[inline] // Inline to see bounds checks in order to potentially elide them.
     #[cfg_attr(debug_assertions, track_caller)]
     pub fn copy_cols_to_rows<const W: usize>(&self, x: usize, dst: &mut [[BD::Pixel; W]]) {
