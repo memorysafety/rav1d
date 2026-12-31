@@ -40,7 +40,7 @@ use crate::lr_apply::rav1d_lr_sbrow;
 use crate::msac::{
     rav1d_msac_decode_bool_adapt, rav1d_msac_decode_bool_equi, rav1d_msac_decode_bools,
     rav1d_msac_decode_hi_tok, rav1d_msac_decode_symbol_adapt16, rav1d_msac_decode_symbol_adapt4,
-    rav1d_msac_decode_symbol_adapt8, MsacContext,
+    rav1d_msac_decode_symbol_adapt4_wide, rav1d_msac_decode_symbol_adapt8, MsacContext,
 };
 use crate::picture::Rav1dThreadPicture;
 use crate::scan::DAV1D_SCANS;
@@ -226,14 +226,19 @@ fn get_skip_ctx(
             dir[..N] != [0x40; N]
         }
 
+        // Dispatch on the base-2 logarithm of the length, like C,
+        // as matching on the length itself first has to check that it is a power of 2.
         #[inline(always)]
-        fn cdir(dir: &[u8]) -> u8 {
-            let cdir = match dir.len() {
-                1 => merge_ctx::<1>(dir),
+        fn cdir(dir: &[u8], log2_len: u8) -> u8 {
+            let cdir = match log2_len {
+                0 => merge_ctx::<1>(dir),
                 // Compared bytewise to avoid a `cmp m16, imm16` (length-changing prefix).
-                2 => (dir[0] != 0x40) | (dir[1] != 0x40),
-                4 => merge_ctx::<4>(dir),
-                8 => merge_ctx::<8>(dir),
+                1 => {
+                    let dir = &dir[..2];
+                    (dir[0] != 0x40) | (dir[1] != 0x40)
+                }
+                2 => merge_ctx::<4>(dir),
+                3 => merge_ctx::<8>(dir),
                 _ => {
                     debug_assert!(false);
                     false
@@ -242,28 +247,27 @@ fn get_skip_ctx(
             cdir as u8
         }
 
-        (7 + (not_one_blk as u8) * 3) + cdir(a) + cdir(l)
+        (7 + (not_one_blk as u8) * 3) + cdir(a, t_dim.lw) + cdir(l, t_dim.lh)
     } else if b_dim[2] == t_dim.lw && b_dim[3] == t_dim.lh {
         0
     } else {
         /// Read and xor all the bytes.
         #[inline(always)]
-        fn merge_ctx(dir: &[u8]) -> u8 {
-            let n = dir.len();
-            if n == 1 {
-                u8::read_ne(dir)
+        fn merge_ctx(dir: &[u8], log2_len: u8) -> u8 {
+            if log2_len == 0 {
+                u8::read_ne(&dir[..1])
             } else {
-                (if n == 2 {
-                    u16::read_ne(dir)
+                (if log2_len == 1 {
+                    u16::read_ne(&dir[..2])
                 } else {
-                    (if n == 4 {
-                        u32::read_ne(dir)
+                    (if log2_len == 2 {
+                        u32::read_ne(&dir[..4])
                     } else {
-                        (if n == 8 {
-                            u64::read_ne(dir)
+                        (if log2_len == 3 {
+                            u64::read_ne(&dir[..8])
                         } else {
-                            (if n == 16 {
-                                u128::read_ne(dir)
+                            (if log2_len == 4 {
+                                u128::read_ne(&dir[..16])
                             } else {
                                 debug_assert!(false);
                                 0
@@ -279,12 +283,12 @@ fn get_skip_ctx(
         }
 
         #[inline(always)]
-        fn ldir(dir: &[u8]) -> usize {
-            let ldir = merge_ctx(dir);
+        fn ldir(dir: &[u8], log2_len: u8) -> usize {
+            let ldir = merge_ctx(dir, log2_len);
             cmp::min(ldir & 0x3f, 4) as usize
         }
 
-        DAV1D_SKIP_CTX[ldir(a)][ldir(l)]
+        DAV1D_SKIP_CTX[ldir(a, t_dim.lw)][ldir(l, t_dim.lh)]
     };
     InRange::new(skip_ctx).unwrap()
 }
@@ -432,11 +436,10 @@ fn get_lo_ctx(
     tx_class: TxClass,
     hi_mag: &mut u32,
     ctx_offsets: Option<&[[LoCtxOffset; 32]; 32]>,
-    x: u8,
-    y: u8,
-    stride: u8,
+    x: usize,
+    y: usize,
+    stride: usize,
 ) -> LoCdfIndex {
-    let stride = stride as usize;
     let level = |y, x| levels[y * stride + x] as u32;
 
     // Stride:
@@ -459,7 +462,7 @@ fn get_lo_ctx(
             mag += level(1, 1);
             *hi_mag = mag;
             mag += level(0, 2) + level(2, 0);
-            offset = ctx_offsets[y as usize][x as usize].get();
+            offset = ctx_offsets[y][x].get() as usize;
             // The type for `ctx_offsets` guarantees bounds.
             assert!(offset <= 21); // Elided
         }
@@ -486,7 +489,7 @@ fn get_lo_ctx(
     // some help to unify the offset maxima from the branches.
     assert!(offset <= 36); // Elided
 
-    let lo_ctx = offset as usize
+    let lo_ctx = offset
         + if mag > 512 {
             4
         } else {
@@ -787,8 +790,8 @@ fn decode_coefs<BD: BitDepth>(
         let lo_cdf = &mut ts_c.cdf.coef.base_tok[t_dim.ctx as usize][chroma];
         let levels = scratch.inter_intra_mut().levels_pal.levels_mut();
 
-        let slw = cmp::min(t_dim.lw, TxfmSize::S32x32 as u8);
-        let slh = cmp::min(t_dim.lh, TxfmSize::S32x32 as u8);
+        let slw = cmp::min(t_dim.lw, TxfmSize::S32x32 as u8) as u32;
+        let slh = cmp::min(t_dim.lh, TxfmSize::S32x32 as u8) as u32;
         let tx2dszctx = slw + slh;
 
         // eob
@@ -802,7 +805,7 @@ fn decode_coefs<BD: BitDepth>(
 
         let lo_ctx_offsets;
         let scan;
-        let stride;
+        let stride: usize;
         match tx_class {
             TxClass::TwoD => {
                 let is_rect = tx.is_rect() as usize;
@@ -819,9 +822,9 @@ fn decode_coefs<BD: BitDepth>(
             }
         }
 
-        let shift;
-        let shift2;
-        let mask;
+        let shift: u32;
+        let shift2: u32;
+        let mask: usize;
         let end: usize;
         match tx_class {
             TxClass::TwoD => {
@@ -874,13 +877,13 @@ fn decode_coefs<BD: BitDepth>(
                 shift = slh + 2;
                 shift2 = 0;
                 mask = (4 << slh) - 1;
-                end = stride as usize * ((4 << slh) as usize + 2);
+                end = stride * ((4 << slh) + 2);
             }
             TxClass::V => {
                 shift = slw + 2;
                 shift2 = slh + 2;
                 mask = (4 << slw) - 1;
-                end = stride as usize * ((4 << slw) as usize + 2);
+                end = stride * ((4 << slw) + 2);
             }
         }
 
@@ -897,19 +900,19 @@ fn decode_coefs<BD: BitDepth>(
         match tx_class {
             TxClass::TwoD => {
                 rc = scan[eob as usize].get();
-                x = (rc >> shift) as u8;
-                y = rc as u8 & mask;
+                x = rc as usize >> shift;
+                y = rc as usize & mask;
             }
             TxClass::H => {
                 // Transposing reduces the stride and padding requirements.
-                x = eob as u8 & mask;
-                y = (eob >> shift) as u8;
-                rc = eob as u16;
+                x = eob as usize & mask;
+                y = eob as usize >> shift;
+                rc = eob;
             }
             TxClass::V => {
-                x = eob as u8 & mask;
-                y = (eob >> shift) as u8;
-                rc = (x as u16) << shift2 | y as u16;
+                x = eob as usize & mask;
+                y = eob as usize >> shift;
+                rc = (x << shift2 | y) as u16;
             }
         }
         if dbg {
@@ -947,7 +950,7 @@ fn decode_coefs<BD: BitDepth>(
         let level_off = if tx_class == TxClass::TwoD {
             rc as usize
         } else {
-            x as usize * stride as usize + y as usize
+            x * stride + y
         };
         levels[level_off] = level_tok as u8;
 
@@ -972,26 +975,26 @@ fn decode_coefs<BD: BitDepth>(
                     };
                     i = scan_ac.len() as u16 + 1;
                     rc_i = scan_i.get();
-                    x = (rc_i >> shift) as u8;
-                    y = rc_i as u8 & mask;
+                    x = rc_i as usize >> shift;
+                    y = rc_i as usize & mask;
                 }
                 TxClass::H => {
                     let Some(i_next) = i_ac.next_back() else {
                         break;
                     };
                     i = i_next;
-                    x = i as u8 & mask;
-                    y = (i >> shift) as u8;
-                    rc_i = i as u16;
+                    x = i as usize & mask;
+                    y = i as usize >> shift;
+                    rc_i = i;
                 }
                 TxClass::V => {
                     let Some(i_next) = i_ac.next_back() else {
                         break;
                     };
                     i = i_next;
-                    x = i as u8 & mask;
-                    y = (i >> shift) as u8;
-                    rc_i = (x as u16) << shift2 | y as u16;
+                    x = i as usize & mask;
+                    y = i as usize >> shift;
+                    rc_i = (x << shift2 | y) as u16;
                 }
             }
             debug_assert!(x < 32 && y < 32);
@@ -1011,7 +1014,7 @@ fn decode_coefs<BD: BitDepth>(
 
                 // Max `x` and `y` are 31 and `stride = 16`.
                 // Therefore, max `level_off` is 527, which is okay.
-                TxClass::H | TxClass::V => x as usize * stride as usize + y as usize,
+                TxClass::H | TxClass::V => x * stride + y,
             };
             // At this point, we know that `get_lo_ctx` can elide the bounds check on `level`
             // because it is statically known that `level` has at least 65 elements.
@@ -1020,16 +1023,17 @@ fn decode_coefs<BD: BitDepth>(
             if tx_class == TxClass::TwoD {
                 y |= x;
             }
-            tok = rav1d_msac_decode_symbol_adapt4(&mut ts_c.msac, &mut lo_cdf[lo_ctx.get()], 3);
+            let tok_lo =
+                rav1d_msac_decode_symbol_adapt4_wide(&mut ts_c.msac, &mut lo_cdf[lo_ctx.get()], 3);
             if dbg {
                 println!(
                     "Post-lo_tok[{}][{}][{}][{}={}={}]: r={}",
-                    t_dim.ctx, chroma, ctx, i, rc_i, tok, ts_c.msac.rng,
+                    t_dim.ctx, chroma, ctx, i, rc_i, tok_lo, ts_c.msac.rng,
                 );
             }
-            if tok == 3 {
+            if tok_lo == 3 {
                 let mag = mag as u8 & 63;
-                ctx = if y > (tx_class == TxClass::TwoD) as u8 {
+                ctx = if y > (tx_class == TxClass::TwoD) as usize {
                     14
                 } else {
                     7
@@ -1052,7 +1056,7 @@ fn decode_coefs<BD: BitDepth>(
                 rc = rc_i;
             } else {
                 // `0x1` for `tok`, `0x7ff` as bitmask for `rc`, `0x41` for `level_tok`.
-                let tok = tok as u32 * 0x17ff41;
+                let tok = tok_lo * 0x17ff41;
                 level[0] = tok as u8;
 
                 // `tok >> 9` is `0`, `0xbff` or `0x17ff`, so its low 10 bits are either
@@ -1086,9 +1090,9 @@ fn decode_coefs<BD: BitDepth>(
         }
         if dc_tok == 3 {
             if tx_class == TxClass::TwoD {
-                mag = levels[0 * stride as usize + 1] as c_uint
-                    + levels[1 * stride as usize + 0] as c_uint
-                    + levels[1 * stride as usize + 1] as c_uint;
+                mag = levels[0 * stride + 1] as c_uint
+                    + levels[1 * stride + 0] as c_uint
+                    + levels[1 * stride + 1] as c_uint;
             }
             let mag = mag as u8 & 63;
             ctx = if mag > 12 { 6 } else { (mag + 1) >> 1 };

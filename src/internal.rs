@@ -881,8 +881,9 @@ pub struct Rav1dTileStateFrameThread {
 #[derive(Default)]
 #[repr(C, align(32))]
 pub struct Rav1dTileStateContext {
-    pub cdf: CdfContext,
+    /// First, as its address is an argument of every symbol read.
     pub msac: MsacContext,
+    pub cdf: CdfContext,
     pub lr_ref: [Av1RestorationUnit; 3],
 }
 
