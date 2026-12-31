@@ -2,15 +2,15 @@
 
 use std::ffi::{c_int, c_uint};
 use std::hint::assert_unchecked;
-use std::ops::BitOr;
 use std::{array, cmp, ptr};
 
 use assert_matches::debug_assert_matches;
 use libc::intptr_t;
 use to_method::To as _;
 
+use crate::align::Align8;
 use crate::cdef_apply::rav1d_cdef_brow;
-use crate::ctx::{small_memset, CaseSet};
+use crate::ctx::CaseSet;
 use crate::disjoint_mut::{AsMutPtr, DisjointMut};
 use crate::env::get_uv_inter_txtp;
 use crate::in_range::InRange;
@@ -146,72 +146,90 @@ fn read_golomb(msac: &mut MsacContext) -> u32 {
     val - 1
 }
 
-trait ReadInt {
-    /// (Try to or panic) read [`Self`] from the front of `bytes` in native endianness.
-    /// These are similar to the [`u32::from_ne_bytes`] type methods,
-    /// but generalized into a `trait` to be generic,
-    /// and operating on a slice that is sliced and converted into an array first.
+/// The coefficient contexts along the top or left edge of a transform block.
+///
+/// They are looked at as a whole, so that this doesn't need to branch on the transform size,
+/// which is hard to predict.
+#[derive(Clone, Copy)]
+struct CoefCtx {
+    /// Up to 8 contexts, in the topmost bytes. The other bytes are 0.
+    lo: u64,
+    /// The other 8 contexts if the edge is 64 pixels long, or else 0.
+    hi: u64,
+}
+
+impl CoefCtx {
+    /// How far to shift a word of 8 contexts up to only keep the lowest `len` ones.
+    #[inline(always)]
+    fn shift(len: u8) -> u32 {
+        // This is `64 - 8 * len` once `wrapping_shl` masks it,
+        // and 0 for the whole words that make up an edge of 64 pixels.
+        0u32.wrapping_sub(8 * len as u32)
+    }
+
+    /// Load the `len` contexts at `offset`, where `len` is 1, 2, 4, 8, or 16.
     ///
-    /// This replaces the previous code that used `unsafe` transmutes through casting.
-    fn read_ne(bytes: &[u8]) -> Self;
-}
+    /// Transform blocks are aligned to their own size,
+    /// so an edge of up to 32 pixels is always in a single aligned word.
+    #[inline(always)]
+    fn load(ctx: &DisjointMut<Align8<[u8; 32]>>, offset: usize, len: u8) -> Self {
+        debug_assert!(offset & (len as usize - 1) == 0);
+        let word = |i: usize| u64::from_le_bytes((*ctx.index((i.., ..8))).try_into().unwrap());
+        let lo = word(offset & 24)
+            .wrapping_shr(8 * offset as u32)
+            .wrapping_shl(Self::shift(len));
+        let hi = if len == 16 { word(offset & 16 | 8) } else { 0 };
+        Self { lo, hi }
+    }
 
-macro_rules! impl_ReadInt {
-    ($U:ty) => {
-        impl ReadInt for $U {
-            fn read_ne(bytes: &[u8]) -> Self {
-                let n = std::mem::size_of::<Self>();
-                Self::from_ne_bytes(bytes[..n].try_into().unwrap())
-            }
+    /// Set the `len` contexts at `offset` to `val`,
+    /// where `len` is the part of the edge that is inside of the frame.
+    #[inline(always)]
+    fn store(ctx: &DisjointMut<Align8<[u8; 32]>>, offset: usize, len: usize, val: u8) {
+        debug_assert!(len >= 1 && (offset & 7) + len <= if offset & 7 == 0 { 16 } else { 8 });
+        if len > 8 {
+            ctx.index_mut((offset.., ..len)).fill(val);
+            return;
         }
-    };
-}
+        let mask = u64::MAX
+            .wrapping_shr(0u32.wrapping_sub(8 * len as u32))
+            .wrapping_shl(8 * offset as u32);
+        let vals = u64::from_ne_bytes([val; 8]);
+        let mut word = ctx.index_mut((offset & 24.., ..8));
+        let word = <&mut [u8; 8]>::try_from(&mut *word).unwrap();
+        *word = (u64::from_le_bytes(*word) & !mask | vals & mask).to_le_bytes();
+    }
 
-impl_ReadInt!(u8);
-impl_ReadInt!(u16);
-impl_ReadInt!(u32);
-impl_ReadInt!(u64);
-impl_ReadInt!(u128);
+    /// All of the contexts `|`ed together.
+    #[inline(always)]
+    fn merge(self) -> u8 {
+        let mut merged = self.lo | self.hi;
+        merged |= merged << 32;
+        merged |= merged << 16;
+        merged |= merged << 8;
+        (merged >> 56) as u8
+    }
 
-trait MergeInt: Sized + Copy {
-    type Output: BitOr<Self::Output, Output = Self::Output>;
+    /// If any of the contexts, of which there are at most 8, isn't `0x40`.
+    #[inline(always)]
+    fn any_coefs(self, len: u8) -> bool {
+        self.lo != u64::from_ne_bytes([0x40; 8]).wrapping_shl(Self::shift(len))
+    }
 
-    fn lo(self) -> Self::Output;
-
-    fn hi(self) -> Self::Output;
-
-    fn merge(self) -> Self::Output {
-        self.lo() | self.hi()
+    /// Pairwise sums of the DC signs, which are the top 2 bits of each context.
+    #[inline(always)]
+    fn dc_signs(self) -> u64 {
+        let mask = u64::from_ne_bytes([3; 8]);
+        (self.lo >> 6 & mask) + (self.hi >> 6 & mask)
     }
 }
-
-macro_rules! impl_MergeInt {
-    ($T:ty, $U:ty) => {
-        impl MergeInt for $T {
-            type Output = $U;
-
-            fn lo(self) -> Self::Output {
-                self as $U
-            }
-
-            fn hi(self) -> Self::Output {
-                (self >> <$U>::BITS) as $U
-            }
-        }
-    };
-}
-
-impl_MergeInt!(u16, u8);
-impl_MergeInt!(u32, u16);
-impl_MergeInt!(u64, u32);
-impl_MergeInt!(u128, u64);
 
 #[inline(always)]
 fn get_skip_ctx(
     t_dim: &TxfmInfo,
     bs: BlockSize,
-    a: &[u8],
-    l: &[u8],
+    a: CoefCtx,
+    l: CoefCtx,
     chroma: bool,
     layout: Rav1dPixelLayout,
 ) -> InRange<u8, 0, { 13 - 1 }> {
@@ -221,206 +239,23 @@ fn get_skip_ctx(
         let ss_hor = layout != Rav1dPixelLayout::I444;
         let not_one_blk = b_dim[2] - (b_dim[2] != 0 && ss_hor) as u8 > t_dim.lw
             || b_dim[3] - (b_dim[3] != 0 && ss_ver) as u8 > t_dim.lh;
-        #[inline(always)]
-        fn merge_ctx<const N: usize>(dir: &[u8]) -> bool {
-            dir[..N] != [0x40; N]
-        }
-
-        // Dispatch on the base-2 logarithm of the length, like C,
-        // as matching on the length itself first has to check that it is a power of 2.
-        #[inline(always)]
-        fn cdir(dir: &[u8], log2_len: u8) -> u8 {
-            let cdir = match log2_len {
-                0 => merge_ctx::<1>(dir),
-                // Compared bytewise to avoid a `cmp m16, imm16` (length-changing prefix).
-                1 => {
-                    let dir = &dir[..2];
-                    (dir[0] != 0x40) | (dir[1] != 0x40)
-                }
-                2 => merge_ctx::<4>(dir),
-                3 => merge_ctx::<8>(dir),
-                _ => {
-                    debug_assert!(false);
-                    false
-                }
-            };
-            cdir as u8
-        }
-
-        (7 + (not_one_blk as u8) * 3) + cdir(a, t_dim.lw) + cdir(l, t_dim.lh)
+        // There are no chroma transforms with an edge of 64 pixels.
+        7 + (not_one_blk as u8) * 3 + a.any_coefs(t_dim.w) as u8 + l.any_coefs(t_dim.h) as u8
     } else if b_dim[2] == t_dim.lw && b_dim[3] == t_dim.lh {
         0
     } else {
-        /// Read and xor all the bytes.
-        #[inline(always)]
-        fn merge_ctx(dir: &[u8], log2_len: u8) -> u8 {
-            if log2_len == 0 {
-                u8::read_ne(&dir[..1])
-            } else {
-                (if log2_len == 1 {
-                    u16::read_ne(&dir[..2])
-                } else {
-                    (if log2_len == 2 {
-                        u32::read_ne(&dir[..4])
-                    } else {
-                        (if log2_len == 3 {
-                            u64::read_ne(&dir[..8])
-                        } else {
-                            (if log2_len == 4 {
-                                u128::read_ne(&dir[..16])
-                            } else {
-                                debug_assert!(false);
-                                0
-                            })
-                            .merge()
-                        })
-                        .merge()
-                    })
-                    .merge()
-                })
-                .merge()
-            }
-        }
-
-        #[inline(always)]
-        fn ldir(dir: &[u8], log2_len: u8) -> usize {
-            let ldir = merge_ctx(dir, log2_len);
-            cmp::min(ldir & 0x3f, 4) as usize
-        }
-
-        DAV1D_SKIP_CTX[ldir(a, t_dim.lw)][ldir(l, t_dim.lh)]
+        let level = |ctx: CoefCtx| cmp::min(ctx.merge() & 0x3f, 4) as usize;
+        DAV1D_SKIP_CTX[level(a)][level(l)]
     };
     InRange::new(skip_ctx).unwrap()
 }
 
 #[inline(always)]
-fn get_dc_sign_ctx(tx: TxfmSize, a: &[u8], l: &[u8]) -> c_uint {
-    let mask = 0xc0c0c0c0c0c0c0c0 as u64;
-    let mul = 0x101010101010101 as u64;
-
-    use TxfmSize::*;
-    let s = match tx {
-        S4x4 => {
-            let mut t = u8::read_ne(a) as i32 >> 6;
-            t += u8::read_ne(l) as i32 >> 6;
-            t - 1 - 1
-        }
-        S8x8 => {
-            let mut t = u16::read_ne(a) as u32 & mask as u32;
-            t += u16::read_ne(l) as u32 & mask as u32;
-            t = t.wrapping_mul(0x4040404);
-            (t >> 24) as i32 - 2 - 2
-        }
-        S16x16 => {
-            let mut t = (u32::read_ne(a) & mask as u32) >> 6;
-            t += (u32::read_ne(l) & mask as u32) >> 6;
-            t = t.wrapping_mul(mul as u32);
-            (t >> 24) as i32 - 4 - 4
-        }
-        S32x32 => {
-            let mut t = (u64::read_ne(a) & mask) >> 6;
-            t += (u64::read_ne(l) & mask) >> 6;
-            t = t.wrapping_mul(mul);
-            (t >> 56) as i32 - 8 - 8
-        }
-        S64x64 => {
-            let mut t = (u64::read_ne(&a[0..]) & mask) >> 6;
-            t += (u64::read_ne(&a[8..]) & mask) >> 6;
-            t += (u64::read_ne(&l[0..]) & mask) >> 6;
-            t += (u64::read_ne(&l[8..]) & mask) >> 6;
-            t = t.wrapping_mul(mul);
-            (t >> 56) as i32 - 16 - 16
-        }
-        R4x8 => {
-            let mut t = u8::read_ne(a) as u32 & mask as u32;
-            t += u16::read_ne(l) as u32 & mask as u32;
-            t = t.wrapping_mul(0x4040404);
-            (t >> 24) as i32 - 1 - 2
-        }
-        R8x4 => {
-            let mut t = u16::read_ne(a) as u32 & mask as u32;
-            t += u8::read_ne(l) as u32 & mask as u32;
-            t = t.wrapping_mul(0x4040404);
-            (t >> 24) as i32 - 2 - 1
-        }
-        R8x16 => {
-            let mut t = u16::read_ne(a) as u32 & mask as u32;
-            t += u32::read_ne(l) & mask as u32;
-            t = (t >> 6).wrapping_mul(mul as u32);
-            (t >> 24) as i32 - 2 - 4
-        }
-        R16x8 => {
-            let mut t = u32::read_ne(a) & mask as u32;
-            t += u16::read_ne(l) as c_uint & mask as u32;
-            t = (t >> 6).wrapping_mul(mul as u32);
-            (t >> 24) as i32 - 4 - 2
-        }
-        R16x32 => {
-            let mut t = (u32::read_ne(a) & mask as u32) as u64;
-            t += u64::read_ne(l) & mask;
-            t = (t >> 6).wrapping_mul(mul);
-            (t >> 56) as i32 - 4 - 8
-        }
-        R32x16 => {
-            let mut t = u64::read_ne(a) & mask;
-            t += (u32::read_ne(l) & mask as u32) as u64;
-            t = (t >> 6).wrapping_mul(mul);
-            (t >> 56) as i32 - 8 - 4
-        }
-        R32x64 => {
-            let mut t = (u64::read_ne(&a[0..]) & mask) >> 6;
-            t += (u64::read_ne(&l[0..]) & mask) >> 6;
-            t += (u64::read_ne(&l[8..]) & mask) >> 6;
-            t = t.wrapping_mul(mul);
-            (t >> 56) as i32 - 8 - 16
-        }
-        R64x32 => {
-            let mut t = (u64::read_ne(&a[0..]) & mask) >> 6;
-            t += (u64::read_ne(&a[8..]) & mask) >> 6;
-            t += (u64::read_ne(&l[0..]) & mask) >> 6;
-            t = t.wrapping_mul(mul);
-            (t >> 56) as i32 - 16 - 8
-        }
-        R4x16 => {
-            let mut t = u8::read_ne(a) as u32 & mask as u32;
-            t += u32::read_ne(l) & mask as u32;
-            t = (t >> 6).wrapping_mul(mul as u32);
-            (t >> 24) as i32 - 1 - 4
-        }
-        R16x4 => {
-            let mut t = u32::read_ne(a) & mask as u32;
-            t += u8::read_ne(l) as u32 & mask as u32;
-            t = (t >> 6).wrapping_mul(mul as u32);
-            (t >> 24) as i32 - 4 - 1
-        }
-        R8x32 => {
-            let mut t = (u16::read_ne(a) as u32 & mask as u32) as u64;
-            t += u64::read_ne(l) & mask;
-            t = (t >> 6).wrapping_mul(mul);
-            (t >> 56) as i32 - 2 - 8
-        }
-        R32x8 => {
-            let mut t = u64::read_ne(a) & mask;
-            t += (u16::read_ne(l) as u32 & mask as u32) as u64;
-            t = (t >> 6).wrapping_mul(mul);
-            (t >> 56) as i32 - 8 - 2
-        }
-        R16x64 => {
-            let mut t = (u32::read_ne(a) & mask as u32) as u64;
-            t += u64::read_ne(&l[0..]) & mask;
-            t = (t >> 6) + ((u64::read_ne(&l[8..]) & mask) >> 6);
-            t = t.wrapping_mul(mul);
-            (t >> 56) as i32 - 4 - 16
-        }
-        R64x16 => {
-            let mut t = u64::read_ne(&a[0..]) & mask;
-            t += (u32::read_ne(l) & mask as u32) as u64;
-            t = (t >> 6) + ((u64::read_ne(&a[8..]) & mask) >> 6);
-            t = t.wrapping_mul(mul);
-            (t >> 56) as i32 - 16 - 4
-        }
-    };
-
+fn get_dc_sign_ctx(t_dim: &TxfmInfo, a: CoefCtx, l: CoefCtx) -> c_uint {
+    // Each sum is at most `4 * 2`, and there are at most 32 contexts, so none of this overflows.
+    let sum = (a.dc_signs() + l.dc_signs()).wrapping_mul(u64::from_ne_bytes([1; 8])) >> 56;
+    // A sign of 0 is stored as 1, so subtract the number of contexts.
+    let s = sum as i32 - (t_dim.w + t_dim.h) as i32;
     (s != 0) as c_uint + (s > 0) as c_uint
 }
 
@@ -502,7 +337,7 @@ fn get_lo_ctx(
 }
 
 /// Set `lens[i]` bytes at `offsets[i]` of `bufs[i]` to `val`
-/// (see [`small_memset`] for how `UP_TO` and `WITH_DEFAULT` are used).
+/// (see [`small_memset`](crate::ctx::small_memset) for how `UP_TO` and `WITH_DEFAULT` are used).
 ///
 /// The length is dispatched on first, so that each case checks and writes
 /// a range with a constant length, instead of also checking the length again.
@@ -536,8 +371,10 @@ fn decode_coefs<BD: BitDepth>(
     ts_c: &mut Rav1dTileStateContext,
     scratch: &mut TaskContextScratch,
     t_cf: &mut Cf,
-    a: &mut [u8],
-    l: &mut [u8],
+    a: &DisjointMut<Align8<[u8; 32]>>,
+    a_start: usize,
+    l: &DisjointMut<Align8<[u8; 32]>>,
+    l_start: usize,
     tx: TxfmSize,
     bs: BlockSize,
     b: &Av1Block,
@@ -559,6 +396,8 @@ fn decode_coefs<BD: BitDepth>(
     }
 
     // does this block have any non-zero coefficients
+    let a = CoefCtx::load(a, a_start, t_dim.w);
+    let l = CoefCtx::load(l, l_start, t_dim.h);
     let sctx = get_skip_ctx(t_dim, bs, a, l, chroma, f.cur.p.layout);
     let all_skip = rav1d_msac_decode_bool_adapt(
         &mut ts_c.msac,
@@ -1186,7 +1025,7 @@ fn decode_coefs<BD: BitDepth>(
             None => Ac::NoQm,
         });
     } else {
-        dc_sign_ctx = get_dc_sign_ctx(tx, a, l) as c_int;
+        dc_sign_ctx = get_dc_sign_ctx(t_dim, a, l) as c_int;
         let dc_sign_cdf = &mut ts_c.cdf.coef.dc_sign[chroma][dc_sign_ctx as usize];
         dc_sign = rav1d_msac_decode_bool_adapt(&mut ts_c.msac, dc_sign_cdf) as c_int;
         if dbg {
@@ -1477,10 +1316,6 @@ fn read_coef_tree<BD: BitDepth>(
         // Only pass 2 has no `ts_c`.
         if let Some(ts_c) = ts_c.as_deref_mut() {
             {
-                // Keep these borrowed until `cf_ctx` has been written back below,
-                // so that the ctx is looked up and bounds checked only once.
-                let mut a_lcoef = f.a.lcoef.index_mut(bx4..bx4 + txw as usize);
-                let mut l_lcoef = t.l.lcoef.index_mut(by4..by4 + txh as usize);
                 eob = decode_coefs::<BD>(
                     f,
                     f.frame_hdr(),
@@ -1488,8 +1323,10 @@ fn read_coef_tree<BD: BitDepth>(
                     ts_c,
                     &mut t.scratch,
                     &mut t.cf,
-                    &mut a_lcoef,
-                    &mut l_lcoef,
+                    &f.a.lcoef,
+                    bx4,
+                    &t.l.lcoef,
+                    by4,
                     ytx,
                     bs,
                     b,
@@ -1506,8 +1343,8 @@ fn read_coef_tree<BD: BitDepth>(
                 }
                 let l_len = cmp::min(txh as c_int, f.bh - t.b.y) as usize;
                 let a_len = cmp::min(txw as c_int, f.bw - t.b.x) as usize;
-                small_memset::<u8, 16, true>(&mut l_lcoef[..l_len], cf_ctx);
-                small_memset::<u8, 16, true>(&mut a_lcoef[..a_len], cf_ctx);
+                CoefCtx::store(&t.l.lcoef, by4, l_len, cf_ctx);
+                CoefCtx::store(&f.a.lcoef, bx4, a_len, cf_ctx);
             }
             // Bounds check all of the rows once, so that the rows
             // are then fixed-size and need no further checks per row.
@@ -1686,9 +1523,7 @@ fn read_coef_blocks<BD: BitDepth>(
                             let mut cf_ctx = 0x40;
                             let mut txtp = DCT_DCT;
                             let a_start = bx4 + x as usize;
-                            let a_len = t_dim.w as usize;
                             let l_start = by4 + y as usize;
-                            let l_len = t_dim.h as usize;
                             // Increment moved up from after `decode_coefs` call in C.
                             // This is fine since `decode_coefs` does not access `cf`.
                             // `decode_coefs` must not be changed to access `cf`.
@@ -1702,8 +1537,10 @@ fn read_coef_blocks<BD: BitDepth>(
                                 ts_c,
                                 &mut t.scratch,
                                 &mut t.cf,
-                                &mut f.a.lcoef.index_mut((a_start.., ..a_len)),
-                                &mut t.l.lcoef.index_mut((l_start.., ..l_len)),
+                                &f.a.lcoef,
+                                a_start,
+                                &t.l.lcoef,
+                                l_start,
                                 intra.tx,
                                 bs,
                                 b,
@@ -1721,13 +1558,16 @@ fn read_coef_blocks<BD: BitDepth>(
                             let cbi_idx = ts.frame_thread[1].cbi_idx.get_update(|i| i + 1);
                             f.frame_thread.cbi[cbi_idx as usize]
                                 .set(CodedBlockInfo::new(eob as i16, txtp));
-                            case_set_disjoint::<16, true, _>(
-                                [&t.l.lcoef, &f.a.lcoef],
-                                [
-                                    cmp::min(t_dim.h as i32, f.bh - t.b.y) as usize,
-                                    cmp::min(t_dim.w as i32, f.bw - t.b.x) as usize,
-                                ],
-                                [by4 + y as usize, bx4 + x as usize],
+                            CoefCtx::store(
+                                &t.l.lcoef,
+                                l_start,
+                                cmp::min(t_dim.h as i32, f.bh - t.b.y) as usize,
+                                cf_ctx,
+                            );
+                            CoefCtx::store(
+                                &f.a.lcoef,
+                                a_start,
+                                cmp::min(t_dim.w as i32, f.bw - t.b.x) as usize,
                                 cf_ctx,
                             );
                         }
@@ -1768,10 +1608,8 @@ fn read_coef_blocks<BD: BitDepth>(
                             }
                         };
                         let a_start = cbx4 + x as usize;
-                        let a_len = uv_t_dim.w as usize;
                         let a_ccoef = &f.a.ccoef[pl];
                         let l_start = cby4 + y as usize;
-                        let l_len = uv_t_dim.h as usize;
                         let l_ccoef = &t.l.ccoef[pl];
                         let cf_idx = ts.frame_thread[1].cf.get();
                         let eob = decode_coefs::<BD>(
@@ -1781,8 +1619,10 @@ fn read_coef_blocks<BD: BitDepth>(
                             ts_c,
                             &mut t.scratch,
                             &mut t.cf,
-                            &mut a_ccoef.index_mut((a_start.., ..a_len)),
-                            &mut l_ccoef.index_mut((l_start.., ..l_len)),
+                            a_ccoef,
+                            a_start,
+                            l_ccoef,
+                            l_start,
                             b.uvtx,
                             bs,
                             b,
@@ -1803,19 +1643,18 @@ fn read_coef_blocks<BD: BitDepth>(
                         ts.frame_thread[1]
                             .cf
                             .set(cf_idx + uv_t_dim.w as u32 * uv_t_dim.h as u32 * 16);
-                        case_set_disjoint::<16, true, _>(
-                            [l_ccoef, a_ccoef],
-                            [
-                                cmp::min(
-                                    uv_t_dim.h as i32,
-                                    f.bh - t.b.y + ss_ver as c_int >> ss_ver,
-                                ) as usize,
-                                cmp::min(
-                                    uv_t_dim.w as i32,
-                                    f.bw - t.b.x + ss_hor as c_int >> ss_hor,
-                                ) as usize,
-                            ],
-                            [cby4 + y as usize, cbx4 as usize + x as usize],
+                        CoefCtx::store(
+                            l_ccoef,
+                            l_start,
+                            cmp::min(uv_t_dim.h as i32, f.bh - t.b.y + ss_ver as c_int >> ss_ver)
+                                as usize,
+                            cf_ctx,
+                        );
+                        CoefCtx::store(
+                            a_ccoef,
+                            a_start,
+                            cmp::min(uv_t_dim.w as i32, f.bw - t.b.x + ss_hor as c_int >> ss_hor)
+                                as usize,
                             cf_ctx,
                         );
                         x += uv_t_dim.w;
@@ -2650,8 +2489,10 @@ fn recon_b_intra<BD: BitDepth>(
                                 ts_c.as_deref_mut().unwrap(),
                                 &mut t.scratch,
                                 &mut t.cf,
-                                &mut a_ctx.lcoef.index_mut(a_start..a_start + t_dim.w as usize),
-                                &mut t.l.lcoef.index_mut(l_start..l_start + t_dim.h as usize),
+                                &a_ctx.lcoef,
+                                a_start,
+                                &t.l.lcoef,
+                                l_start,
                                 intra.tx,
                                 bs,
                                 b,
@@ -2670,13 +2511,16 @@ fn recon_b_intra<BD: BitDepth>(
                                     ts_c.as_deref().unwrap().msac.rng,
                                 );
                             }
-                            case_set_disjoint::<16, true, _>(
-                                [&t.l.lcoef, &a_ctx.lcoef],
-                                [
-                                    cmp::min(t_dim.h as i32, f.bh - t.b.y) as usize,
-                                    cmp::min(t_dim.w as i32, f.bw - t.b.x) as usize,
-                                ],
-                                [(by4 + y) as usize, (bx4 + x) as usize],
+                            CoefCtx::store(
+                                &t.l.lcoef,
+                                l_start,
+                                cmp::min(t_dim.h as i32, f.bh - t.b.y) as usize,
+                                cf_ctx,
+                            );
+                            CoefCtx::store(
+                                &a_ctx.lcoef,
+                                a_start,
+                                cmp::min(t_dim.w as i32, f.bw - t.b.x) as usize,
                                 cf_ctx,
                             );
                         }
@@ -3017,8 +2861,10 @@ fn recon_b_intra<BD: BitDepth>(
                                     ts_c.as_deref_mut().unwrap(),
                                     &mut t.scratch,
                                     &mut t.cf,
-                                    &mut a_ccoef.index_mut(a_start..a_start + uv_t_dim.w as usize),
-                                    &mut l_ccoef.index_mut(l_start..l_start + uv_t_dim.h as usize),
+                                    a_ccoef,
+                                    a_start,
+                                    l_ccoef,
+                                    l_start,
                                     b.uvtx,
                                     bs,
                                     b,
@@ -3040,15 +2886,18 @@ fn recon_b_intra<BD: BitDepth>(
                                             cbx4,
                                         );
                                 }
-                                case_set_disjoint::<16, true, _>(
-                                    [l_ccoef, a_ccoef],
-                                    [
-                                        cmp::min(uv_t_dim.h as i32, f.bh - t.b.y + ss_ver >> ss_ver)
-                                            as usize,
-                                        cmp::min(uv_t_dim.w as i32, f.bw - t.b.x + ss_hor >> ss_hor)
-                                            as usize,
-                                    ],
-                                    [(cby4 + y) as usize, (cbx4 + x) as usize],
+                                CoefCtx::store(
+                                    l_ccoef,
+                                    l_start,
+                                    cmp::min(uv_t_dim.h as i32, f.bh - t.b.y + ss_ver >> ss_ver)
+                                        as usize,
+                                    cf_ctx,
+                                );
+                                CoefCtx::store(
+                                    a_ccoef,
+                                    a_start,
+                                    cmp::min(uv_t_dim.w as i32, f.bw - t.b.x + ss_hor >> ss_hor)
+                                        as usize,
                                     cf_ctx,
                                 );
                             }
@@ -3950,8 +3799,10 @@ fn recon_b_inter<BD: BitDepth>(
                                     ts_c.as_deref_mut().unwrap(),
                                     &mut t.scratch,
                                     &mut t.cf,
-                                    &mut a_ccoef.index_mut((a_start.., ..uvtx.w as usize)),
-                                    &mut l_ccoef.index_mut((l_start.., ..uvtx.h as usize)),
+                                    a_ccoef,
+                                    a_start,
+                                    l_ccoef,
+                                    l_start,
                                     b.uvtx,
                                     bs,
                                     b,
@@ -3971,15 +3822,18 @@ fn recon_b_inter<BD: BitDepth>(
                                         ts_c.as_deref().unwrap().msac.rng,
                                     );
                                 }
-                                case_set_disjoint::<16, true, _>(
-                                    [l_ccoef, a_ccoef],
-                                    [
-                                        cmp::min(uvtx.h as i32, f.bh - t.b.y + ss_ver >> ss_ver)
-                                            as usize,
-                                        cmp::min(uvtx.w as i32, f.bw - t.b.x + ss_hor >> ss_hor)
-                                            as usize,
-                                    ],
-                                    [(cby4 + y) as usize, (cbx4 + x) as usize],
+                                CoefCtx::store(
+                                    l_ccoef,
+                                    l_start,
+                                    cmp::min(uvtx.h as i32, f.bh - t.b.y + ss_ver >> ss_ver)
+                                        as usize,
+                                    cf_ctx,
+                                );
+                                CoefCtx::store(
+                                    a_ccoef,
+                                    a_start,
+                                    cmp::min(uvtx.w as i32, f.bw - t.b.x + ss_hor >> ss_hor)
+                                        as usize,
                                     cf_ctx,
                                 );
                             }
