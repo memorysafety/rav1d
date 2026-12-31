@@ -132,14 +132,9 @@ impl loopfilter_sb::Fn {
             let mask = mask(m);
             // With an empty mask, there are no edges to filter, so the call wouldn't do anything.
             if mask[0] | mask[1] | mask[2] != 0 {
-                // SAFETY: `dst.offset` is `i * dst_step` after the initial `dst.offset`
-                // for an `i < n`, which is `<= dst_len` (see the bounds check above),
-                // so this is in bounds of (or one past the end of) the pixels `dst_base` points to.
-                let dst_ptr = unsafe { dst_base.add(dst.offset) }.cast();
-                // SAFETY: `lvl.offset` is `i * lvl_step` after the initial `lvl.offset`
-                // for an `i < n`, which is `<= lvl_len` (see the bounds check above),
-                // so this is in bounds of (or one past the end of) the bytes `lvl_base` points to.
-                let lvl_ptr = unsafe { lvl_base.add(lvl.offset) }.cast::<[u8; 4]>();
+                // The offsets were bounds checked above, but only `f` accesses anything through these.
+                let dst_ptr = dst_base.wrapping_add(dst.offset).cast();
+                let lvl_ptr = lvl_base.wrapping_add(lvl.offset).cast::<[u8; 4]>();
                 let dst_ffi = dst.as_ffi_safe();
                 let lvl_ffi = lvl.as_ffi_safe();
                 // SAFETY: Fallback `fn loop_filter_sb128_rust` is safe; asm is supposed to do the same.
@@ -446,7 +441,7 @@ fn loop_filter_sb128_rust<BD: BitDepth, const HV: usize, const YUV: usize>(
 
 /// # Safety
 ///
-/// Must be called by [`loopfilter_sb::Fn::call`].
+/// Must be called by [`loopfilter_sb::Fn::call`] or [`loopfilter_sb::Fn::call_seq`].
 #[deny(unsafe_op_in_unsafe_fn)]
 unsafe extern "C" fn loop_filter_sb128_c_erased<BD: BitDepth, const HV: usize, const YUV: usize>(
     _dst_ptr: *mut DynPixel,
