@@ -381,64 +381,6 @@ impl<'a> Rav1dPictureDataComponentOffset<'a> {
         self.data.slice_mut::<BD, _>((self.offset.., ..len))
     }
 
-    /// Copy `W` pixels from each of `H` consecutive rows into `dst`,
-    /// where row `i` starts at `self + i * self.pixel_stride()`.
-    ///
-    /// This is equivalent to `dst[i] = (self + i * stride).slice::<BD>(W)` for each row,
-    /// but all rows are bounds checked at once instead of each row separately.
-    #[inline] // Inline to see bounds checks in order to potentially elide them.
-    #[cfg_attr(debug_assertions, track_caller)]
-    pub fn copy_rows_to<BD: BitDepth, const W: usize, const H: usize>(
-        &self,
-        dst: &mut [[BD::Pixel; W]; H],
-    ) {
-        #[cold]
-        #[inline(never)]
-        #[cfg_attr(debug_assertions, track_caller)]
-        fn out_of_bounds(offset: usize, rows: usize, stride: isize, pixel_len: usize) -> ! {
-            panic!(
-                "{rows} pixel rows of stride {stride} at offset {offset} \
-                out of range for slice of pixel length {pixel_len}"
-            );
-        }
-
-        let rows = H;
-        if rows == 0 {
-            return;
-        }
-        let stride = self.pixel_stride::<BD>();
-        let first = self.offset;
-        let pixel_len = self.data.pixel_len::<BD>();
-        // Without overflow, `first + i * stride` for `i in 0..rows`
-        // is monotonic in `i` and thus between `first` and `last`.
-        let in_bounds = stride
-            .checked_mul((rows - 1) as isize)
-            .and_then(|span| first.checked_add_signed(span))
-            .and_then(|last| cmp::max(first, last).checked_add(W))
-            .is_some_and(|end| end <= pixel_len);
-        if !in_bounds {
-            out_of_bounds(first, rows, stride, pixel_len);
-        }
-        if cfg!(debug_assertions) {
-            // Check disjointness of each row in debug mode.
-            for i in 0..rows {
-                let _ = &*(*self + i as isize * stride).slice::<BD>(W);
-            }
-        }
-        let ptr = self.data.as_ptr::<BD>();
-        for (i, row) in dst.iter_mut().enumerate() {
-            let offset = first.wrapping_add_signed(i as isize * stride);
-            // SAFETY: `i * stride` is between `0` and `(rows - 1) * stride`,
-            // which was checked above to not overflow, so `offset` is between
-            // `first` and `last`, and thus `offset + W <= end <= pixel_len`,
-            // i.e. the `W` pixels read are in bounds of the allocation `ptr` points to.
-            // These are the same ranges that are otherwise read through [`Self::slice`]
-            // (and are checked for overlapping borrows that way in debug mode above).
-            // `[BD::Pixel; W]` has no invalid bit patterns and `read_unaligned`
-            // has no alignment requirements.
-            *row = unsafe { ptr.add(offset).cast::<[BD::Pixel; W]>().read_unaligned() };
-        }
-    }
     /// Bounds check `height` rows of `width` pixels once,
     /// where row `i` starts at `self + i * self.pixel_stride()`,
     /// so that blocks of pixels in these rows can then be read
