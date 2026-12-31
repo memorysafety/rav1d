@@ -1059,13 +1059,14 @@ fn decode_coefs<BD: BitDepth>(
                 let tok = tok as u32 * 0x17ff41;
                 level[0] = tok as u8;
 
-                // `tok >> 9` is non-zero iff the original `tok` is non-zero.
-                let nonzero = tok >> 9 != 0;
-                let tok = (tok >> 9) & (rc as u32 + !0x7ff);
-                // Select branchlessly, like the `cmov` C gets here,
-                // as `nonzero` is unpredictable.
-                let nonzero_mask = (nonzero as u16).wrapping_neg();
-                rc = (rc_i & nonzero_mask) | (rc & !nonzero_mask);
+                // `tok >> 9` is `0`, `0xbff` or `0x17ff`, so its low 10 bits are either
+                // all clear or all set, and `rc` and `rc_i` only have 10 bits.
+                // Use it as a mask rather than selecting on `tok != 0`,
+                // as that is unpredictable and LLVM may turn such a select into a branch.
+                let mask = tok >> 9;
+                let tok = mask & (rc as u32 + !0x7ff);
+                let mask = mask as u16;
+                rc = (rc_i & mask) | (rc & !mask);
                 cf.set(rc_i.into(), tok);
             }
         }
