@@ -25,8 +25,7 @@ use crate::include::common::bitdepth::{AsPrimitive, BitDepth, DynPixel};
 use crate::include::common::intops::{clip, iclip};
 use crate::include::dav1d::headers::{Rav1dFilterMode, Rav1dPixelLayoutSubSampled};
 use crate::include::dav1d::picture::{
-    FFISafeRav1dPictureDataComponentOffset, Rav1dPictureDataComponent,
-    Rav1dPictureDataComponentOffset,
+    FFISafePictureOffset, Rav1dPictureDataComponent, Rav1dPictureDataComponentOffset,
 };
 use crate::internal::{
     COMPINTER_LEN, EMU_EDGE_LEN, SCRATCH_INTER_INTRA_BUF_LEN, SCRATCH_LAP_LEN, SEG_MASK_LEN,
@@ -1036,8 +1035,8 @@ wrap_fn_ptr!(pub unsafe extern "C" fn mc(
     mx: i32,
     my: i32,
     bitdepth_max: i32,
-    _dst: FFISafeRav1dPictureDataComponentOffset,
-    _src: FFISafeRav1dPictureDataComponentOffset,
+    _dst: FFISafePictureOffset,
+    _src: FFISafePictureOffset,
 ) -> ());
 
 impl mc::Fn {
@@ -1079,8 +1078,8 @@ wrap_fn_ptr!(pub unsafe extern "C" fn mc_scaled(
     dx: i32,
     dy: i32,
     bitdepth_max: i32,
-    _dst: FFISafeRav1dPictureDataComponentOffset,
-    _src: FFISafeRav1dPictureDataComponentOffset,
+    _dst: FFISafePictureOffset,
+    _src: FFISafePictureOffset,
 ) -> ());
 
 impl mc_scaled::Fn {
@@ -1121,8 +1120,8 @@ wrap_fn_ptr!(pub unsafe extern "C" fn warp8x8(
     mx: i32,
     my: i32,
     bitdepth_max: i32,
-    _dst: FFISafeRav1dPictureDataComponentOffset,
-    _src: FFISafeRav1dPictureDataComponentOffset,
+    _dst: FFISafePictureOffset,
+    _src: FFISafePictureOffset,
 ) -> ());
 
 impl warp8x8::Fn {
@@ -1160,7 +1159,7 @@ wrap_fn_ptr!(pub unsafe extern "C" fn mct(
     mx: i32,
     my: i32,
     bitdepth_max: i32,
-    _src: FFISafeRav1dPictureDataComponentOffset,
+    _src: FFISafePictureOffset,
 ) -> ());
 
 impl mct::Fn {
@@ -1195,7 +1194,7 @@ wrap_fn_ptr!(pub unsafe extern "C" fn mct_scaled(
     dx: i32,
     dy: i32,
     bitdepth_max: i32,
-    _src: FFISafeRav1dPictureDataComponentOffset,
+    _src: FFISafePictureOffset,
 ) -> ());
 
 impl mct_scaled::Fn {
@@ -1231,7 +1230,7 @@ wrap_fn_ptr!(pub unsafe extern "C" fn warp8x8t(
     my: i32,
     bitdepth_max: i32,
     _tmp_len: usize,
-    _src: FFISafeRav1dPictureDataComponentOffset,
+    _src: FFISafePictureOffset,
 ) -> ());
 
 impl warp8x8t::Fn {
@@ -1268,7 +1267,7 @@ wrap_fn_ptr!(pub unsafe extern "C" fn avg(
     w: i32,
     h: i32,
     bitdepth_max: i32,
-    _dst: FFISafeRav1dPictureDataComponentOffset,
+    _dst: FFISafePictureOffset,
 ) -> ());
 
 impl avg::Fn {
@@ -1299,7 +1298,7 @@ wrap_fn_ptr!(pub unsafe extern "C" fn w_avg(
     h: i32,
     weight: i32,
     bitdepth_max: i32,
-    _dst: FFISafeRav1dPictureDataComponentOffset,
+    _dst: FFISafePictureOffset,
 ) -> ());
 
 impl w_avg::Fn {
@@ -1331,7 +1330,7 @@ wrap_fn_ptr!(pub unsafe extern "C" fn mask(
     h: i32,
     mask: *const u8,
     bitdepth_max: i32,
-    _dst: FFISafeRav1dPictureDataComponentOffset,
+    _dst: FFISafePictureOffset,
 ) -> ());
 
 impl mask::Fn {
@@ -1365,7 +1364,7 @@ wrap_fn_ptr!(pub unsafe extern "C" fn w_mask(
     mask: &mut [u8; SEG_MASK_LEN],
     sign: i32,
     bitdepth_max: i32,
-    _dst: FFISafeRav1dPictureDataComponentOffset,
+    _dst: FFISafePictureOffset,
 ) -> ());
 
 impl w_mask::Fn {
@@ -1396,7 +1395,7 @@ wrap_fn_ptr!(pub unsafe extern "C" fn blend(
     w: i32,
     h: i32,
     mask: *const u8,
-    _dst: FFISafeRav1dPictureDataComponentOffset,
+    _dst: FFISafePictureOffset,
 ) -> ());
 
 impl blend::Fn {
@@ -1424,7 +1423,7 @@ wrap_fn_ptr!(pub unsafe extern "C" fn blend_dir(
     tmp: *const [DynPixel; SCRATCH_LAP_LEN],
     w: i32,
     h: i32,
-    _dst: FFISafeRav1dPictureDataComponentOffset,
+    _dst: FFISafePictureOffset,
 ) -> ());
 
 impl blend_dir::Fn {
@@ -1496,7 +1495,7 @@ wrap_fn_ptr!(pub unsafe extern "C" fn resize(
     dx: i32,
     mx: i32,
     bitdepth_max: i32,
-    _src: FFISafeRav1dPictureDataComponentOffset,
+    _src: FFISafePictureOffset,
     _dst: *const FFISafe<WithOffset<&PicOrBuf<AlignedVec64<u8>>>>,
 ) -> ());
 
@@ -1564,8 +1563,8 @@ unsafe extern "C" fn put_c_erased<BD: BitDepth, const FILTER: usize>(
     mx: i32,
     my: i32,
     bitdepth_max: i32,
-    dst: FFISafeRav1dPictureDataComponentOffset,
-    src: FFISafeRav1dPictureDataComponentOffset,
+    dst: FFISafePictureOffset,
+    src: FFISafePictureOffset,
 ) {
     // SAFETY: Was passed as `WithOffset::as_ffi_safe(_)` in `mc::Fn::call`.
     let dst = unsafe { FFISafe::from_with_offset(dst) };
@@ -1600,8 +1599,8 @@ unsafe extern "C" fn put_scaled_c_erased<BD: BitDepth, const FILTER: usize>(
     dx: i32,
     dy: i32,
     bitdepth_max: i32,
-    dst: FFISafeRav1dPictureDataComponentOffset,
-    src: FFISafeRav1dPictureDataComponentOffset,
+    dst: FFISafePictureOffset,
+    src: FFISafePictureOffset,
 ) {
     // SAFETY: Was passed as `WithOffset::as_ffi_safe(_)` in `mc_scaled::Fn::call`.
     let dst = unsafe { FFISafe::from_with_offset(dst) };
@@ -1635,7 +1634,7 @@ unsafe extern "C" fn prep_c_erased<BD: BitDepth, const FILTER: usize>(
     mx: i32,
     my: i32,
     bitdepth_max: i32,
-    src: FFISafeRav1dPictureDataComponentOffset,
+    src: FFISafePictureOffset,
 ) {
     // SAFETY: Was passed as `WithOffset::as_ffi_safe(_)` in `mct::Fn::call`.
     let src = unsafe { FFISafe::from_with_offset(src) };
@@ -1669,7 +1668,7 @@ unsafe extern "C" fn prep_scaled_c_erased<BD: BitDepth, const FILTER: usize>(
     dx: i32,
     dy: i32,
     bitdepth_max: i32,
-    src: FFISafeRav1dPictureDataComponentOffset,
+    src: FFISafePictureOffset,
 ) {
     // SAFETY: Was passed as `WithOffset::as_ffi_safe(_)` in `mct_scaled::Fn::call`.
     let src = unsafe { FFISafe::from_with_offset(src) };
@@ -1702,7 +1701,7 @@ unsafe extern "C" fn avg_c_erased<BD: BitDepth>(
     w: i32,
     h: i32,
     bitdepth_max: i32,
-    dst: FFISafeRav1dPictureDataComponentOffset,
+    dst: FFISafePictureOffset,
 ) {
     // SAFETY: Was passed as `WithOffset::as_ffi_safe(_)` in `avg::Fn::call`.
     let dst = unsafe { FFISafe::from_with_offset(dst) };
@@ -1725,7 +1724,7 @@ unsafe extern "C" fn w_avg_c_erased<BD: BitDepth>(
     h: i32,
     weight: i32,
     bitdepth_max: i32,
-    dst: FFISafeRav1dPictureDataComponentOffset,
+    dst: FFISafePictureOffset,
 ) {
     // SAFETY: Was passed as `WithOffset::as_ffi_safe(_)` in `w_avg::Fn::call`.
     let dst = unsafe { FFISafe::from_with_offset(dst) };
@@ -1748,7 +1747,7 @@ unsafe extern "C" fn mask_c_erased<BD: BitDepth>(
     h: i32,
     mask: *const u8,
     bitdepth_max: i32,
-    dst: FFISafeRav1dPictureDataComponentOffset,
+    dst: FFISafePictureOffset,
 ) {
     // SAFETY: Was passed as `WithOffset::as_ffi_safe(_)` in `mask::Fn::call`.
     let dst = unsafe { FFISafe::from_with_offset(dst) };
@@ -1774,7 +1773,7 @@ unsafe extern "C" fn w_mask_c_erased<const SS_HOR: bool, const SS_VER: bool, BD:
     mask: &mut [u8; SEG_MASK_LEN],
     sign: i32,
     bitdepth_max: i32,
-    dst: FFISafeRav1dPictureDataComponentOffset,
+    dst: FFISafePictureOffset,
 ) {
     // SAFETY: Was passed as `WithOffset::as_ffi_safe(_)` in `w_mask::Fn::call`.
     let dst = unsafe { FFISafe::from_with_offset(dst) };
@@ -1797,7 +1796,7 @@ unsafe extern "C" fn blend_c_erased<BD: BitDepth>(
     w: i32,
     h: i32,
     mask: *const u8,
-    dst: FFISafeRav1dPictureDataComponentOffset,
+    dst: FFISafePictureOffset,
 ) {
     // SAFETY: Was passed as `WithOffset::as_ffi_safe(_)` in `blend::Fn::call`.
     let dst = unsafe { FFISafe::from_with_offset(dst) };
@@ -1820,7 +1819,7 @@ unsafe extern "C" fn blend_v_c_erased<BD: BitDepth>(
     tmp: *const [DynPixel; SCRATCH_LAP_LEN],
     w: i32,
     h: i32,
-    dst: FFISafeRav1dPictureDataComponentOffset,
+    dst: FFISafePictureOffset,
 ) {
     // SAFETY: Was passed as `WithOffset::as_ffi_safe(_)` in `blend_dir::Fn::call`.
     let dst = unsafe { FFISafe::from_with_offset(dst) };
@@ -1841,7 +1840,7 @@ unsafe extern "C" fn blend_h_c_erased<BD: BitDepth>(
     tmp: *const [DynPixel; SCRATCH_LAP_LEN],
     w: i32,
     h: i32,
-    dst: FFISafeRav1dPictureDataComponentOffset,
+    dst: FFISafePictureOffset,
 ) {
     // SAFETY: Was passed as `WithOffset::as_ffi_safe(_)` in `blend_dir::Fn::call`.
     let dst = unsafe { FFISafe::from_with_offset(dst) };
@@ -1865,8 +1864,8 @@ unsafe extern "C" fn warp_affine_8x8_c_erased<BD: BitDepth>(
     mx: i32,
     my: i32,
     bitdepth_max: i32,
-    dst: FFISafeRav1dPictureDataComponentOffset,
-    src: FFISafeRav1dPictureDataComponentOffset,
+    dst: FFISafePictureOffset,
+    src: FFISafePictureOffset,
 ) {
     // SAFETY: Was passed as `WithOffset::as_ffi_safe(_)` in `warp_8x8::Fn::call`.
     let dst = unsafe { FFISafe::from_with_offset(dst) };
@@ -1890,7 +1889,7 @@ unsafe extern "C" fn warp_affine_8x8t_c_erased<BD: BitDepth>(
     my: i32,
     bitdepth_max: i32,
     tmp_len: usize,
-    src: FFISafeRav1dPictureDataComponentOffset,
+    src: FFISafePictureOffset,
 ) {
     // SAFETY: `warp8x8t::Fn::call` passed `tmp.len()` as `tmp_len`.
     let tmp = unsafe { slice::from_raw_parts_mut(tmp, tmp_len) };
@@ -1934,7 +1933,7 @@ unsafe extern "C" fn resize_c_erased<BD: BitDepth>(
     dx: i32,
     mx0: i32,
     bitdepth_max: i32,
-    src: FFISafeRav1dPictureDataComponentOffset,
+    src: FFISafePictureOffset,
     dst: *const FFISafe<WithOffset<&PicOrBuf<AlignedVec64<u8>>>>,
 ) {
     // SAFETY: Was passed as `WithOffset::as_ffi_safe(_)` in `resize::Fn::call`.

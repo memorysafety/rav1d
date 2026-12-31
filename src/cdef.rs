@@ -21,9 +21,7 @@ use crate::include::common::bitdepth::bpc_fn;
 use crate::include::common::bitdepth::BPC;
 use crate::include::common::bitdepth::{AsPrimitive, BitDepth, DynPixel, LeftPixelRow2px};
 use crate::include::common::intops::{apply_sign, iclip};
-use crate::include::dav1d::picture::{
-    FFISafeRav1dPictureDataComponentOffset, Rav1dPictureDataComponentOffset,
-};
+use crate::include::dav1d::picture::{FFISafePictureOffset, Rav1dPictureDataComponentOffset};
 use crate::pic_or_buf::PicOrBuf;
 use crate::strided::Strided as _;
 use crate::tables::DAV1D_CDEF_DIRECTIONS;
@@ -53,7 +51,7 @@ wrap_fn_ptr!(pub unsafe extern "C" fn cdef(
     damping: c_int,
     edges: CdefEdgeFlags,
     bitdepth_max: c_int,
-    _dst: FFISafeRav1dPictureDataComponentOffset,
+    _dst: FFISafePictureOffset,
     _top: *const FFISafe<WithOffset<&DisjointMut<AlignedVec64<u8>>>>,
     _bottom: *const FFISafe<WithOffset<&PicOrBuf<'_, AlignedVec64<u8>>>>,
 ) -> ());
@@ -121,7 +119,7 @@ wrap_fn_ptr!(pub unsafe extern "C" fn cdef_dir(
     dst_stride: ptrdiff_t,
     variance: &mut c_uint,
     bitdepth_max: c_int,
-    _dst: FFISafeRav1dPictureDataComponentOffset,
+    _dst: FFISafePictureOffset,
 ) -> c_int);
 
 impl cdef_dir::Fn {
@@ -387,7 +385,7 @@ unsafe extern "C" fn cdef_filter_block_c_erased<BD: BitDepth, const W: usize, co
     damping: c_int,
     edges: CdefEdgeFlags,
     bitdepth_max: c_int,
-    dst: FFISafeRav1dPictureDataComponentOffset,
+    dst: FFISafePictureOffset,
     top: *const FFISafe<WithOffset<&DisjointMut<AlignedVec64<u8>>>>,
     bottom: *const FFISafe<WithOffset<&PicOrBuf<'_, AlignedVec64<u8>>>>,
 ) {
@@ -429,7 +427,7 @@ unsafe extern "C" fn cdef_find_dir_c_erased<BD: BitDepth>(
     _stride: ptrdiff_t,
     variance: &mut c_uint,
     bitdepth_max: c_int,
-    img: FFISafeRav1dPictureDataComponentOffset,
+    img: FFISafePictureOffset,
 ) -> c_int {
     // SAFETY: Was passed as `WithOffset::as_ffi_safe(_)` in `cdef_dir::Fn::call`.
     let img = unsafe { FFISafe::from_with_offset(img) };
@@ -639,7 +637,7 @@ mod neon {
         damping: c_int,
         edges: CdefEdgeFlags,
         bitdepth_max: c_int,
-        _dst: FFISafeRav1dPictureDataComponentOffset,
+        _dst: FFISafePictureOffset,
         _top: *const FFISafe<WithOffset<&DisjointMut<AlignedVec64<u8>>>>,
         _bottom: *const FFISafe<WithOffset<&PicOrBuf<'_, AlignedVec64<u8>>>>,
     ) {

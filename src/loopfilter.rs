@@ -17,9 +17,7 @@ use crate::ffi_safe::FFISafe;
 use crate::include::common::bitdepth::bd_fn;
 use crate::include::common::bitdepth::{AsPrimitive, BitDepth, DynPixel};
 use crate::include::common::intops::iclip;
-use crate::include::dav1d::picture::{
-    FFISafeRav1dPictureDataComponentOffset, Rav1dPictureDataComponentOffset,
-};
+use crate::include::dav1d::picture::{FFISafePictureOffset, Rav1dPictureDataComponentOffset};
 use crate::internal::Rav1dFrameData;
 use crate::lf_mask::Av1FilterLUT;
 use crate::pixels::Pixels as _;
@@ -36,7 +34,7 @@ wrap_fn_ptr!(pub unsafe extern "C" fn loopfilter_sb(
     lut: &Align16<Av1FilterLUT>,
     w: c_int,
     bitdepth_max: c_int,
-    _dst: FFISafeRav1dPictureDataComponentOffset,
+    _dst: FFISafePictureOffset,
     _lvl: *const FFISafe<WithOffset<&DisjointMut<AlignedVec2<u8>>>>,
 ) -> ());
 
@@ -459,7 +457,7 @@ unsafe extern "C" fn loop_filter_sb128_c_erased<BD: BitDepth, const HV: usize, c
     lut: &Align16<Av1FilterLUT>,
     wh: c_int,
     bitdepth_max: c_int,
-    dst: FFISafeRav1dPictureDataComponentOffset,
+    dst: FFISafePictureOffset,
     lvl: *const FFISafe<WithOffset<&DisjointMut<AlignedVec2<u8>>>>,
 ) {
     // SAFETY: Was passed as `WithOffset::as_ffi_safe(_)` in `loopfilter_sb::Fn::call`.

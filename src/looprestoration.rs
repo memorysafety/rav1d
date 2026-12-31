@@ -25,9 +25,7 @@ use crate::include::common::bitdepth::{
     AsPrimitive, BitDepth, DynPixel, LeftPixelRow, ToPrimitive, BPC,
 };
 use crate::include::common::intops::iclip;
-use crate::include::dav1d::picture::{
-    FFISafeRav1dPictureDataComponentOffset, Rav1dPictureDataComponentOffset,
-};
+use crate::include::dav1d::picture::{FFISafePictureOffset, Rav1dPictureDataComponentOffset};
 use crate::strided::Strided as _;
 use crate::tables::dav1d_sgr_x_by_x;
 use crate::wrap_fn_ptr::wrap_fn_ptr;
@@ -111,7 +109,7 @@ wrap_fn_ptr!(pub unsafe extern "C" fn loop_restoration_filter(
     params: &LooprestorationParams,
     edges: LrEdgeFlags,
     bitdepth_max: c_int,
-    _dst: FFISafeRav1dPictureDataComponentOffset,
+    _dst: FFISafePictureOffset,
     _lpf: *const FFISafe<DisjointMut<AlignedVec64<u8>>>,
 ) -> ());
 
@@ -356,7 +354,7 @@ unsafe extern "C" fn wiener_c_erased<BD: BitDepth>(
     params: &LooprestorationParams,
     edges: LrEdgeFlags,
     bitdepth_max: c_int,
-    p: FFISafeRav1dPictureDataComponentOffset,
+    p: FFISafePictureOffset,
     lpf: *const FFISafe<DisjointMut<AlignedVec64<u8>>>,
 ) {
     // SAFETY: Was passed as `WithOffset::as_ffi_safe(_)` in `loop_restoration_filter::Fn::call`.
@@ -772,7 +770,7 @@ unsafe extern "C" fn sgr_5x5_c_erased<BD: BitDepth>(
     params: &LooprestorationParams,
     edges: LrEdgeFlags,
     bitdepth_max: c_int,
-    p: FFISafeRav1dPictureDataComponentOffset,
+    p: FFISafePictureOffset,
     lpf: *const FFISafe<DisjointMut<AlignedVec64<u8>>>,
 ) {
     // SAFETY: Was passed as `WithOffset::as_ffi_safe(_)` in `loop_restoration_filter::Fn::call`.
@@ -838,7 +836,7 @@ unsafe extern "C" fn sgr_3x3_c_erased<BD: BitDepth>(
     params: &LooprestorationParams,
     edges: LrEdgeFlags,
     bitdepth_max: c_int,
-    p: FFISafeRav1dPictureDataComponentOffset,
+    p: FFISafePictureOffset,
     lpf: *const FFISafe<DisjointMut<AlignedVec64<u8>>>,
 ) {
     // SAFETY: Was passed as `WithOffset::as_ffi_safe(_)` in `loop_restoration_filter::Fn::call`.
@@ -899,7 +897,7 @@ unsafe extern "C" fn sgr_mix_c_erased<BD: BitDepth>(
     params: &LooprestorationParams,
     edges: LrEdgeFlags,
     bitdepth_max: c_int,
-    p: FFISafeRav1dPictureDataComponentOffset,
+    p: FFISafePictureOffset,
     lpf: *const FFISafe<DisjointMut<AlignedVec64<u8>>>,
 ) {
     // SAFETY: Was passed as `WithOffset::as_ffi_safe(_)` in `loop_restoration_filter::Fn::call`.
@@ -1043,7 +1041,7 @@ mod neon {
         params: &LooprestorationParams,
         edges: LrEdgeFlags,
         bitdepth_max: c_int,
-        _p: FFISafeRav1dPictureDataComponentOffset,
+        _p: FFISafePictureOffset,
         _lpf: *const FFISafe<DisjointMut<AlignedVec64<u8>>>,
     ) {
         let p = p.cast();
@@ -3320,7 +3318,7 @@ mod neon_erased {
         params: &LooprestorationParams,
         edges: LrEdgeFlags,
         bitdepth_max: c_int,
-        p: FFISafeRav1dPictureDataComponentOffset,
+        p: FFISafePictureOffset,
         _lpf: *const FFISafe<DisjointMut<AlignedVec64<u8>>>,
     ) {
         // SAFETY: Was passed as `WithOffset::as_ffi_safe(_)` in `loop_restoration_filter::Fn::call`.
@@ -3349,7 +3347,7 @@ mod neon_erased {
         params: &LooprestorationParams,
         edges: LrEdgeFlags,
         bitdepth_max: c_int,
-        p: FFISafeRav1dPictureDataComponentOffset,
+        p: FFISafePictureOffset,
         _lpf: *const FFISafe<DisjointMut<AlignedVec64<u8>>>,
     ) {
         // SAFETY: Was passed as `WithOffset::as_ffi_safe(_)` in `loop_restoration_filter::Fn::call`.
@@ -3378,7 +3376,7 @@ mod neon_erased {
         params: &LooprestorationParams,
         edges: LrEdgeFlags,
         bitdepth_max: c_int,
-        p: FFISafeRav1dPictureDataComponentOffset,
+        p: FFISafePictureOffset,
         _lpf: *const FFISafe<DisjointMut<AlignedVec64<u8>>>,
     ) {
         // SAFETY: Was passed as `WithOffset::as_ffi_safe(_)` in `loop_restoration_filter::Fn::call`.

@@ -15,9 +15,7 @@ use crate::include::common::bitdepth::bd_fn;
 use crate::include::common::bitdepth::bpc_fn;
 use crate::include::common::bitdepth::{AsPrimitive, BitDepth, DynCoef, DynPixel};
 use crate::include::common::intops::iclip;
-use crate::include::dav1d::picture::{
-    FFISafeRav1dPictureDataComponentOffset, Rav1dPictureDataComponentOffset,
-};
+use crate::include::dav1d::picture::{FFISafePictureOffset, Rav1dPictureDataComponentOffset};
 #[cfg(not(all(feature = "asm", target_feature = "neon")))]
 use crate::itx_1d::rav1d_inv_wht4_1d_c;
 use crate::itx_1d::{
@@ -250,7 +248,7 @@ unsafe extern "C" fn inv_txfm_add_c_erased<
     eob: i32,
     bitdepth_max: i32,
     coeff_len: usize,
-    dst: FFISafeRav1dPictureDataComponentOffset,
+    dst: FFISafePictureOffset,
 ) {
     // SAFETY: Was passed as `WithOffset::as_ffi_safe(_)` in `itxfm::Fn::call`.
     let dst = unsafe { FFISafe::from_with_offset(dst) };
@@ -267,7 +265,7 @@ wrap_fn_ptr!(unsafe extern "C" fn itxfm(
     eob: i32,
     bitdepth_max: i32,
     _coeff_len: usize,
-    _dst: FFISafeRav1dPictureDataComponentOffset,
+    _dst: FFISafePictureOffset,
 ) -> ());
 
 impl itxfm::Fn {

@@ -50,6 +50,14 @@ impl<'a, T> FFISafe<'a, WithOffset<&'a T>> {
 }
 
 impl<'a, T> WithOffset<&'a T> {
+    /// Convert `self` into an FFI-safe type that is passed by value.
+    ///
+    /// This is only kept for users of the public picture types.
+    /// [`Self::as_ffi_safe`] is faster to pass to a `fn`.
+    pub fn into_ffi_safe(self) -> WithOffset<*const FFISafe<'a, T>> {
+        self.map(FFISafe::new)
+    }
+
     /// Convert `self` into an FFI-safe type.
     ///
     /// This is passed by pointer rather than by value, as a by-value 16-byte `struct`

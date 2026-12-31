@@ -342,7 +342,9 @@ impl Rav1dPictureDataComponent {
 
 pub type Rav1dPictureDataComponentOffset<'a> = WithOffset<&'a Rav1dPictureDataComponent>;
 pub type FFISafeRav1dPictureDataComponentOffset<'a> =
-    *const FFISafe<'a, Rav1dPictureDataComponentOffset<'a>>;
+    WithOffset<*const FFISafe<'a, Rav1dPictureDataComponent>>;
+/// A [`Rav1dPictureDataComponentOffset`] passed by pointer to our own DSP `fn`s.
+pub(crate) type FFISafePictureOffset<'a> = *const FFISafe<'a, Rav1dPictureDataComponentOffset<'a>>;
 
 impl<'a> Rav1dPictureDataComponentOffset<'a> {
     #[inline] // Inline to see bounds checks in order to potentially elide them.

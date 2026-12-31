@@ -22,8 +22,7 @@ use crate::include::dav1d::headers::{
     Dav1dFilmGrainData, Rav1dFilmGrainData, Rav1dPixelLayoutSubSampled,
 };
 use crate::include::dav1d::picture::{
-    FFISafeRav1dPictureDataComponentOffset, Rav1dPictureDataComponent,
-    Rav1dPictureDataComponentOffset,
+    FFISafePictureOffset, Rav1dPictureDataComponent, Rav1dPictureDataComponentOffset,
 };
 use crate::internal::GrainLut;
 use crate::strided::Strided as _;
@@ -97,8 +96,8 @@ wrap_fn_ptr!(pub unsafe extern "C" fn fgy_32x32xn(
     bh: c_int,
     row_num: c_int,
     bitdepth_max: c_int,
-    _dst_row: FFISafeRav1dPictureDataComponentOffset,
-    _src_src: FFISafeRav1dPictureDataComponentOffset,
+    _dst_row: FFISafePictureOffset,
+    _src_src: FFISafePictureOffset,
 ) -> ());
 
 impl fgy_32x32xn::Fn {
@@ -163,9 +162,9 @@ wrap_fn_ptr!(pub unsafe extern "C" fn fguv_32x32xn(
     uv_pl: c_int,
     is_id: c_int,
     bitdepth_max: c_int,
-    _dst_row: FFISafeRav1dPictureDataComponentOffset,
-    _src_row: FFISafeRav1dPictureDataComponentOffset,
-    _luma_row: FFISafeRav1dPictureDataComponentOffset,
+    _dst_row: FFISafePictureOffset,
+    _src_row: FFISafePictureOffset,
+    _luma_row: FFISafePictureOffset,
 ) -> ());
 
 impl fguv_32x32xn::Fn {
@@ -529,8 +528,8 @@ unsafe extern "C" fn fgy_32x32xn_c_erased<BD: BitDepth>(
     bh: c_int,
     row_num: c_int,
     bitdepth_max: c_int,
-    dst_row: FFISafeRav1dPictureDataComponentOffset,
-    src_row: FFISafeRav1dPictureDataComponentOffset,
+    dst_row: FFISafePictureOffset,
+    src_row: FFISafePictureOffset,
 ) {
     // SAFETY: Was passed as `WithOffset::as_ffi_safe(_)` in `fgy_32x32xn::Fn::call`.
     let [dst_row, src_row] = [dst_row, src_row].map(|it| unsafe { FFISafe::from_with_offset(it) });
@@ -868,9 +867,9 @@ unsafe extern "C" fn fguv_32x32xn_c_erased<
     uv_pl: c_int,
     is_id: c_int,
     bitdepth_max: c_int,
-    dst_row: FFISafeRav1dPictureDataComponentOffset,
-    src_row: FFISafeRav1dPictureDataComponentOffset,
-    luma_row: FFISafeRav1dPictureDataComponentOffset,
+    dst_row: FFISafePictureOffset,
+    src_row: FFISafePictureOffset,
+    luma_row: FFISafePictureOffset,
 ) {
     let [dst_row, src_row, luma_row] = [dst_row, src_row, luma_row].map(|row| {
         // SAFETY: Was passed as `WithOffset::as_ffi_safe(_)` in `fguv_32x32xn::Fn::call`.
@@ -981,8 +980,8 @@ mod neon {
         bh: c_int,
         row_num: c_int,
         bitdepth_max: c_int,
-        _dst_row: FFISafeRav1dPictureDataComponentOffset,
-        _src_row: FFISafeRav1dPictureDataComponentOffset,
+        _dst_row: FFISafePictureOffset,
+        _src_row: FFISafePictureOffset,
     ) {
         let dst_row = dst_row_ptr.cast();
         let src_row = src_row_ptr.cast();
@@ -1145,9 +1144,9 @@ mod neon {
         uv: c_int,
         is_id: c_int,
         bitdepth_max: c_int,
-        _dst_row: FFISafeRav1dPictureDataComponentOffset,
-        _src_row: FFISafeRav1dPictureDataComponentOffset,
-        _luma_row: FFISafeRav1dPictureDataComponentOffset,
+        _dst_row: FFISafePictureOffset,
+        _src_row: FFISafePictureOffset,
+        _luma_row: FFISafePictureOffset,
     ) {
         let dst_row = dst_row_ptr.cast();
         let src_row = src_row_ptr.cast();
