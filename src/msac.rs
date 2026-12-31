@@ -524,6 +524,18 @@ impl MsacContext {
 /// `n_symbols` is in the range `0..4`.
 #[inline(always)]
 pub fn rav1d_msac_decode_symbol_adapt4(s: &mut MsacContext, cdf: &mut [u16], n_symbols: u8) -> u8 {
+    rav1d_msac_decode_symbol_adapt4_wide(s, cdf, n_symbols) as u8 % 4
+}
+
+/// Like [`rav1d_msac_decode_symbol_adapt4`], but without making the range of the return value
+/// known to the compiler, which takes an extra instruction,
+/// for hot loops that do not index anything with it.
+#[inline(always)]
+pub fn rav1d_msac_decode_symbol_adapt4_wide(
+    s: &mut MsacContext,
+    cdf: &mut [u16],
+    n_symbols: u8,
+) -> c_uint {
     debug_assert!(n_symbols < 4);
     let ret;
     cfg_if! {
@@ -538,11 +550,11 @@ pub fn rav1d_msac_decode_symbol_adapt4(s: &mut MsacContext, cdf: &mut [u16], n_s
                 dav1d_msac_decode_symbol_adapt4_neon(&mut s.asm, cdf.as_mut_ptr(), n_symbols as usize)
             };
         } else {
-            ret = rav1d_msac_decode_symbol_adapt_rust(s, cdf, n_symbols);
+            ret = rav1d_msac_decode_symbol_adapt_rust(s, cdf, n_symbols) as c_uint;
         }
     }
     debug_assert!(ret < 4);
-    ret as u8 % 4
+    ret
 }
 
 /// Return value is in the range `0..=n_symbols`.

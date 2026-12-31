@@ -7,6 +7,7 @@ use crate::align::AlignedVec64;
 use crate::const_fn::const_for;
 use crate::disjoint_mut::DisjointMut;
 use crate::env::BlockContext;
+use crate::include::common::attributes::cold_path;
 use crate::include::common::bitdepth::{AsPrimitive, BitDepth};
 use crate::include::dav1d::picture::Rav1dPictureDataComponentOffset;
 use crate::intra_edge::EdgeFlags;
@@ -221,7 +222,7 @@ pub fn rav1d_prepare_intra_edges<BD: BitDepth>(
     topleft_out_offset: usize, // position of top-left sample in `topleft_out`
     bd: BD,
 ) -> IntraPredMode {
-    assert!(y < h && x < w);
+    debug_assert!(y < h && x < w);
 
     let bitdepth = bd.bitdepth();
     let stride = dst.pixel_stride::<BD>();
@@ -286,9 +287,11 @@ pub fn rav1d_prepare_intra_edges<BD: BitDepth>(
             let px_have = cmp::min(sz, (h - y << 2) as usize);
             copy_left_edge::<BD>(&mut left[sz - px_have..sz], dst, stride);
             if px_have < sz {
+                cold_path(); // Only at the bottom of the frame.
                 BD::pixel_set(left, left[sz - px_have], sz - px_have);
             }
         } else {
+            cold_path(); // Only at the left of the tile.
             BD::pixel_set(
                 left,
                 if have_top {
@@ -316,6 +319,7 @@ pub fn rav1d_prepare_intra_edges<BD: BitDepth>(
                         *(dst + ((sz + i) as isize * stride - 1)).index::<BD>();
                 }
                 if px_have < sz {
+                    cold_path();
                     BD::pixel_set(bottom_left, bottom_left[sz - px_have], sz - px_have);
                 }
             } else {
@@ -333,10 +337,12 @@ pub fn rav1d_prepare_intra_edges<BD: BitDepth>(
             let px_have = cmp::min(sz, (w - x << 2) as usize);
             BD::pixel_copy(top, &dst_top[have_left as usize..], px_have);
             if px_have < sz {
+                cold_path(); // Only at the right of the tile.
                 let fill_value = top[px_have - 1];
                 BD::pixel_set(&mut top[px_have..], fill_value, sz - px_have);
             }
         } else {
+            cold_path(); // Only at the top of the tile.
             BD::pixel_set(
                 top,
                 if have_left {
@@ -361,6 +367,7 @@ pub fn rav1d_prepare_intra_edges<BD: BitDepth>(
                 let px_have = cmp::min(sz, (w - x - tw << 2) as usize);
                 BD::pixel_copy(top_right, &dst_top[sz + have_left as usize..], px_have);
                 if px_have < sz {
+                    cold_path();
                     let fill_value = top_right[px_have - 1];
                     BD::pixel_set(&mut top_right[px_have..], fill_value, sz - px_have);
                 }

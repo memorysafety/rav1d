@@ -808,6 +808,49 @@ impl Rav1dFrameData {
     }
 }
 
+/// The frame that a superblock is part of,
+/// together with what all blocks in the superblock look up in it.
+///
+/// Looking these up here once per superblock means that
+/// their indices and `Option`s aren't checked again in every block.
+pub(crate) struct SbFrame<'a> {
+    frame: &'a Rav1dFrameData,
+    frame_hdr_: &'a Rav1dFrameHeader,
+    seq_hdr_: &'a Rav1dSequenceHeader,
+    /// The current tile.
+    pub ts: &'a Rav1dTileState,
+    /// The context above the current superblock.
+    pub a: &'a BlockContext,
+}
+
+impl<'a> SbFrame<'a> {
+    pub fn new(frame: &'a Rav1dFrameData, t: &Rav1dTaskContext) -> Self {
+        Self {
+            frame,
+            frame_hdr_: frame.frame_hdr(),
+            seq_hdr_: frame.seq_hdr(),
+            ts: &frame.ts[t.ts],
+            a: &frame.a[t.a],
+        }
+    }
+
+    pub fn frame_hdr(&self) -> &'a Rav1dFrameHeader {
+        self.frame_hdr_
+    }
+
+    pub fn seq_hdr(&self) -> &'a Rav1dSequenceHeader {
+        self.seq_hdr_
+    }
+}
+
+impl Deref for SbFrame<'_> {
+    type Target = Rav1dFrameData;
+
+    fn deref(&self) -> &Self::Target {
+        self.frame
+    }
+}
+
 #[derive(Default)]
 #[repr(C)]
 pub struct Rav1dTileStateTiling {
@@ -838,8 +881,9 @@ pub struct Rav1dTileStateFrameThread {
 #[derive(Default)]
 #[repr(C, align(32))]
 pub struct Rav1dTileStateContext {
-    pub cdf: CdfContext,
+    /// First, as its address is an argument of every symbol read.
     pub msac: MsacContext,
+    pub cdf: CdfContext,
     pub lr_ref: [Av1RestorationUnit; 3],
 }
 

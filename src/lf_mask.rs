@@ -515,15 +515,23 @@ fn mask_edges_chroma(
     );
 }
 
-/// Write `lvl` to the `n` 2-byte elements at `start`, `start + 4`, ...
-/// of `level_cache`.
+/// Write `lvl` to 2 of the 4 bytes, starting with byte `i`,
+/// of the `n` elements of `level_cache` from element `offset` on.
 #[inline(always)]
-fn set_level_row(level_cache: &DisjointMut<AlignedVec2<u8>>, start: usize, n: usize, lvl: [u8; 2]) {
+fn set_level_row(
+    level_cache: &DisjointMut<AlignedVec2<u8>>,
+    offset: u32,
+    i: usize,
+    n: usize,
+    lvl: [u8; 2],
+) {
     if n == 0 {
         return;
     }
     // Bounds check the whole row once.
-    // Checked, so that the bounds check can't be passed by wrapping around.
+    // Checked, so that the bounds check can't be passed by wrapping around,
+    // but as `offset` is a `u32`, the compiler knows that can't happen for a short row.
+    let start = 4 * offset as usize + i;
     let end = (n - 1)
         .checked_mul(4)
         .and_then(|span| span.checked_add(2))
@@ -578,11 +586,11 @@ pub(crate) fn rav1d_create_lf_mask_intra(
     let [filter_level_y, filter_level_uv] = [[y0, y1], [uv0, uv1]];
 
     if bw4 != 0 && bh4 != 0 {
-        let mut level_cache_off = by * b4_stride + bx;
+        let mut level_cache_off = (by * b4_stride + bx) as u32;
         for _y in 0..bh4 {
             // `0..2` is for Y
-            set_level_row(level_cache, 4 * level_cache_off + 0, bw4, filter_level_y);
-            level_cache_off += b4_stride;
+            set_level_row(level_cache, level_cache_off, 0, bw4, filter_level_y);
+            level_cache_off += b4_stride as u32;
         }
 
         mask_edges_uniform(&lflvl.filter_y, by4, bx4, bw4, bh4, false, ytx, ay, ly);
@@ -611,11 +619,11 @@ pub(crate) fn rav1d_create_lf_mask_intra(
     let cbx4 = bx4 >> ss_hor;
     let cby4 = by4 >> ss_ver;
 
-    let mut level_cache_off = (by >> ss_ver) * b4_stride + (bx >> ss_hor);
+    let mut level_cache_off = ((by >> ss_ver) * b4_stride + (bx >> ss_hor)) as u32;
     for _y in 0..cbh4 {
         // `2..4` is for UV
-        set_level_row(level_cache, 4 * level_cache_off + 2, cbw4, filter_level_uv);
-        level_cache_off += b4_stride;
+        set_level_row(level_cache, level_cache_off, 2, cbw4, filter_level_uv);
+        level_cache_off += b4_stride as u32;
     }
 
     mask_edges_chroma(
@@ -670,11 +678,11 @@ pub(crate) fn rav1d_create_lf_mask_inter(
     let [filter_level_y, filter_level_uv] = [[level(0), level(1)], [level(2), level(3)]];
 
     if bw4 != 0 && bh4 != 0 {
-        let mut level_cache_off = by * b4_stride + bx;
+        let mut level_cache_off = (by * b4_stride + bx) as u32;
         for _y in 0..bh4 {
             // `0..2` is for Y
-            set_level_row(level_cache, 4 * level_cache_off + 0, bw4, filter_level_y);
-            level_cache_off += b4_stride;
+            set_level_row(level_cache, level_cache_off, 0, bw4, filter_level_y);
+            level_cache_off += b4_stride as u32;
         }
 
         let uniform_tx = match *tx_masks {
@@ -728,11 +736,11 @@ pub(crate) fn rav1d_create_lf_mask_inter(
     let cbx4 = bx4 >> ss_hor;
     let cby4 = by4 >> ss_ver;
 
-    let mut level_cache_off = (by >> ss_ver) * b4_stride + (bx >> ss_hor);
+    let mut level_cache_off = ((by >> ss_ver) * b4_stride + (bx >> ss_hor)) as u32;
     for _y in 0..cbh4 {
         // `2..4` is for UV
-        set_level_row(level_cache, 4 * level_cache_off + 2, cbw4, filter_level_uv);
-        level_cache_off += b4_stride;
+        set_level_row(level_cache, level_cache_off, 2, cbw4, filter_level_uv);
+        level_cache_off += b4_stride as u32;
     }
 
     mask_edges_chroma(
