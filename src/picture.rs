@@ -134,7 +134,10 @@ unsafe extern "C" fn dav1d_default_picture_alloc(
     // so that the OS can back them entirely with huge pages.
     // Motion compensation reads references at arbitrary offsets,
     // so this avoids a lot of TLB misses.
-    let (pic_align, pic_cap) = if pic_size >= HUGE_PAGE_SIZE / 2 {
+    // This is only worth it where we also ask for huge pages in `advise_huge_pages`
+    // and have plenty of address space for the padding.
+    let use_huge_pages = cfg!(all(target_os = "linux", target_pointer_width = "64"));
+    let (pic_align, pic_cap) = if use_huge_pages && pic_size >= HUGE_PAGE_SIZE / 2 {
         let padded_size = pic_size.next_multiple_of(HUGE_PAGE_SIZE);
         (HUGE_PAGE_SIZE, padded_size + HUGE_PAGE_SIZE)
     } else {
