@@ -521,7 +521,11 @@ fn case_set_disjoint<const UP_TO: usize, const WITH_DEFAULT: bool, T>(
     );
 }
 
-#[inline(always)]
+// Inlining this into each caller makes the compiler hoist a lot of its setup
+// out of the loops over the transform blocks, which mostly only run once or twice,
+// and evicts more code from the L1 instruction cache. It's still a win on x86_64.
+#[cfg_attr(any(target_arch = "arm", target_arch = "aarch64"), inline(never))]
+#[cfg_attr(not(any(target_arch = "arm", target_arch = "aarch64")), inline(always))]
 fn decode_coefs<BD: BitDepth>(
     f: &SbFrame,
     frame_hdr: &Rav1dFrameHeader,
@@ -763,7 +767,8 @@ fn decode_coefs<BD: BitDepth>(
     let rc;
     let mut dc_tok;
 
-    #[inline]
+    #[cfg_attr(any(target_arch = "arm", target_arch = "aarch64"), inline(always))]
+    #[cfg_attr(not(any(target_arch = "arm", target_arch = "aarch64")), inline)]
     fn decode_coefs_class<const TX_CLASS: usize, BD: BitDepth>(
         ts_c: &mut Rav1dTileStateContext,
         t_dim: &TxfmInfo,
