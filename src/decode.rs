@@ -39,8 +39,8 @@ use crate::include::dav1d::picture::Rav1dPicture;
 use crate::internal::{
     Bxy, Rav1dBitDepthDSPContext, Rav1dContext, Rav1dContextTaskType, Rav1dFrameContext,
     Rav1dFrameContextFrameThread, Rav1dFrameContextLf, Rav1dFrameData, Rav1dState,
-    Rav1dTaskContext, Rav1dTileState, Rav1dTileStateContext, ScalableMotionParams, ScratchPal,
-    TileStateRef,
+    Rav1dTaskContext, Rav1dTileState, Rav1dTileStateContext, SbFrame, ScalableMotionParams,
+    ScratchPal, TileStateRef,
 };
 use crate::intra_edge::{EdgeFlags, EdgeIndex, IntraEdges};
 use crate::levels::{
@@ -200,7 +200,7 @@ fn read_mv_residual(ts_c: &mut Rav1dTileStateContext, ref_mv: &mut Mv, mv_prec: 
 
 fn read_tx_tree(
     t: &mut Rav1dTaskContext,
-    f: &Rav1dFrameData,
+    f: &SbFrame,
     ts_c: &mut Rav1dTileStateContext,
     from: TxfmSize,
     depth: c_int,
@@ -217,7 +217,7 @@ fn read_tx_tree(
 
     if depth < 2 && from > TxfmSize::S4x4 {
         let cat = 2 * (TxfmSize::S64x64 as c_int - t_dim.max as c_int) - depth;
-        let a = ((*f.a[t.a].tx.index(bx4 as usize) as u8) < txw) as c_int;
+        let a = ((*f.a.tx.index(bx4 as usize) as u8) < txw) as c_int;
         let l = ((*t.l.tx.index(by4 as usize) as u8) < txh) as c_int;
 
         is_split = rav1d_msac_decode_bool_adapt(
@@ -291,7 +291,7 @@ fn read_tx_tree(
     } else {
         // `t_dim.h == 1 << t_dim.lh` and `t_dim.w == 1 << t_dim.lw`.
         CaseSet::<16, false>::many_log2(
-            [(&t.l, txh), (&f.a[t.a], txw)],
+            [(&t.l, txh), (f.a, txw)],
             [txh, txw],
             [by4 as usize, bx4 as usize],
             #[inline(always)]
@@ -341,7 +341,7 @@ fn neg_deinterleave(diff: u8, r#ref: SegmentId, max: u8) -> u8 {
 
 #[inline(always)]
 fn find_matching_ref(
-    f: &Rav1dFrameData,
+    f: &SbFrame,
     t: &Rav1dTaskContext,
     intra_edge_flags: EdgeFlags,
     bw4: c_int,
@@ -355,7 +355,7 @@ fn find_matching_ref(
 ) {
     let r = &t.rt.r[(t.b.y as usize & 31) + 5 - 1..];
     let mut count = 0;
-    let ts = &f.ts[t.ts];
+    let ts = f.ts;
     let mut have_topleft = have_top && have_left;
     let mut have_topright = cmp::max(bw4, bh4) < 32
         && have_top
@@ -710,7 +710,7 @@ struct VarTx {
 #[inline(never)]
 fn read_vartx_tree(
     t: &mut Rav1dTaskContext,
-    f: &Rav1dFrameData,
+    f: &SbFrame,
     ts_c: &mut Rav1dTileStateContext,
     b: &Av1Block,
     bs: BlockSize,
@@ -724,7 +724,7 @@ fn read_vartx_tree(
     // var-tx tree coding
     let mut tx_split = [0u16; 2];
     let mut max_ytx = DAV1D_MAX_TXFM_SIZE_FOR_BS[bs as usize][0];
-    let frame_hdr = &***f.frame_hdr.as_ref().unwrap();
+    let frame_hdr = f.frame_hdr();
     let txfm_mode = frame_hdr.txfm_mode;
     let uvtx;
     let lossless_or_4x4 = b.skip == 0
@@ -746,7 +746,7 @@ fn read_vartx_tree(
                 [b_dim[3], b_dim[2]].map(|lg| TxfmSize::from_repr(lg as _).unwrap())
             };
             CaseSet::<32, false>::many_log2(
-                [(&t.l, tx_l), (&f.a[t.a], tx_a)],
+                [(&t.l, tx_l), (f.a, tx_a)],
                 [b_dim[3], b_dim[2]],
                 [by4 as usize, bx4 as usize],
                 #[inline(always)]
@@ -1081,7 +1081,7 @@ fn outlined<R>(f: impl FnOnce() -> R) -> R {
 #[inline(never)]
 fn decode_b_second_pass(
     t: &mut Rav1dTaskContext,
-    f: &Rav1dFrameData,
+    f: &SbFrame,
     bs: BlockSize,
     intra_edge_flags: EdgeFlags,
 ) -> Result<(), ()> {
@@ -1101,7 +1101,7 @@ fn decode_b_second_pass(
         .frame_thread
         .b
         .index((t.b.y as isize * f.b4_stride + t.b.x as isize) as usize);
-    let ta = &f.a[t.a];
+    let ta = f.a;
     let bd_fn = f.bd_fn();
     let b_dim = bs.dimensions();
     let bx4 = t.b.x & 31;
@@ -1259,7 +1259,7 @@ fn decode_b_second_pass(
 fn decode_b(
     c: &Rav1dContext,
     t: &mut Rav1dTaskContext,
-    f: &Rav1dFrameData,
+    f: &SbFrame,
     pass: &mut FrameThreadPassState,
     bl: BlockLevel,
     bs: BlockSize,
@@ -1279,14 +1279,14 @@ fn decode_b(
 fn decode_b_first_pass(
     c: &Rav1dContext,
     t: &mut Rav1dTaskContext,
-    f: &Rav1dFrameData,
+    f: &SbFrame,
     ts_c: &mut Rav1dTileStateContext,
     bl: BlockLevel,
     bs: BlockSize,
     bp: BlockPartition,
     intra_edge_flags: EdgeFlags,
 ) -> Result<(), ()> {
-    let seq_hdr = &***f.seq_hdr.as_ref().unwrap();
+    let seq_hdr = f.seq_hdr();
     use std::fmt;
 
     /// Helper struct for printing a number as a signed hexidecimal value.
@@ -1309,8 +1309,8 @@ fn decode_b_first_pass(
         &mut b_mem
     };
 
-    let ts = &f.ts[t.ts];
-    let ta = &f.a[t.a];
+    let ts = f.ts;
+    let ta = f.a;
     let lf_mask = &f.lf.mask[t.lf_mask.unwrap()];
     let bd_fn = f.bd_fn();
     let b_dim = bs.dimensions();
@@ -3306,7 +3306,7 @@ fn decode_b_first_pass(
                             obmc_lowest_px(
                                 &f.rf.r,
                                 t,
-                                &f.ts[t.ts],
+                                f.ts,
                                 f.cur.p.layout,
                                 &f.svc,
                                 &mut lowest_px,
@@ -3420,7 +3420,7 @@ fn decode_b_first_pass(
                                 obmc_lowest_px(
                                     &f.rf.r,
                                     t,
-                                    &f.ts[t.ts],
+                                    f.ts,
                                     f.cur.p.layout,
                                     &f.svc,
                                     &mut lowest_px,
@@ -3522,7 +3522,7 @@ enum FrameThreadPassState<'a> {
 fn decode_sb(
     c: &Rav1dContext,
     t: &mut Rav1dTaskContext,
-    f: &Rav1dFrameData,
+    f: &SbFrame,
     pass: &mut FrameThreadPassState,
     bl: BlockLevel,
     edge_index: EdgeIndex,
@@ -3540,8 +3540,8 @@ fn decode_sb(
         return decode_sb_frame_edge(c, t, f, pass, bl, edge_index);
     }
 
-    let frame_hdr = &***f.frame_hdr.as_ref().unwrap();
-    let ta = &f.a[t.a];
+    let frame_hdr = f.frame_hdr();
+    let ta = f.a;
 
     let bp;
     let mut bx8 = 0;
@@ -3653,7 +3653,7 @@ fn decode_sb(
                             // In 8-bit mode coef is 2 bytes wide, so we align to 32
                             // elements to get 64 byte alignment.
                             let p = (t.frame_thread.pass & 1) as usize;
-                            f.ts[t.ts].frame_thread[p].cf.update(|cf| (cf + 31) & !31);
+                            f.ts.frame_thread[p].cf.update(|cf| (cf + 31) & !31);
                         }
                     }
                     Some(next_bl) => {
@@ -3758,7 +3758,7 @@ fn decode_sb(
 fn decode_sb_frame_edge(
     c: &Rav1dContext,
     t: &mut Rav1dTaskContext,
-    f: &Rav1dFrameData,
+    f: &SbFrame,
     pass: &mut FrameThreadPassState,
     bl: BlockLevel,
     edge_index: EdgeIndex,
@@ -3785,8 +3785,8 @@ fn decode_sb_frame_edge(
         );
     }
 
-    let frame_hdr = &***f.frame_hdr.as_ref().unwrap();
-    let ta = &f.a[t.a];
+    let frame_hdr = f.frame_hdr();
+    let ta = f.a;
 
     let bp;
     let mut bx8 = 0;
@@ -4295,7 +4295,7 @@ pub(crate) fn rav1d_decode_tile_sbrow(
             decode_sb(
                 c,
                 t,
-                f,
+                &SbFrame::new(f, t),
                 &mut FrameThreadPassState::Second,
                 root_bl,
                 EdgeIndex::root(),
@@ -4410,7 +4410,7 @@ pub(crate) fn rav1d_decode_tile_sbrow(
         decode_sb(
             c,
             t,
-            f,
+            &SbFrame::new(f, t),
             &mut FrameThreadPassState::First(ts_c),
             root_bl,
             EdgeIndex::root(),

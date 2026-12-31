@@ -25,7 +25,7 @@ use crate::include::dav1d::headers::{
 use crate::include::dav1d::picture::{Rav1dPictureDataComponent, Rav1dPictureDataComponentOffset};
 use crate::internal::{
     Bxy, Cf, CodedBlockInfo, Rav1dContext, Rav1dFrameData, Rav1dTaskContext, Rav1dTileState,
-    Rav1dTileStateContext, ScratchEmuEdge, TaskContextScratch, TileStateRef,
+    Rav1dTileStateContext, SbFrame, ScratchEmuEdge, TaskContextScratch, TileStateRef,
 };
 use crate::intra_edge::EdgeFlags;
 use crate::ipred_prepare::{rav1d_prepare_intra_edges, sm_flag, sm_uv_flag};
@@ -83,7 +83,7 @@ pub(crate) use debug_block_info;
 const DEBUG_B_PIXELS: bool = false;
 
 pub(crate) type ReconBIntraFn = fn(
-    &Rav1dFrameData,
+    &SbFrame,
     &mut Rav1dTaskContext,
     Option<&mut Rav1dTileStateContext>,
     BlockSize,
@@ -93,7 +93,7 @@ pub(crate) type ReconBIntraFn = fn(
 ) -> ();
 
 pub(crate) type ReconBInterFn = fn(
-    &Rav1dFrameData,
+    &SbFrame,
     &mut Rav1dTaskContext,
     Option<&mut Rav1dTileStateContext>,
     BlockSize,
@@ -106,26 +106,15 @@ pub(crate) type FilterSbrowFn =
 
 pub(crate) type BackupIpredEdgeFn = fn(&Rav1dFrameData, &mut Rav1dTaskContext) -> ();
 
-pub(crate) type ReadCoefBlocksFn = fn(
-    &Rav1dFrameData,
-    &mut Rav1dTaskContext,
-    &mut Rav1dTileStateContext,
-    BlockSize,
-    &Av1Block,
-) -> ();
+pub(crate) type ReadCoefBlocksFn =
+    fn(&SbFrame, &mut Rav1dTaskContext, &mut Rav1dTileStateContext, BlockSize, &Av1Block) -> ();
 
-pub(crate) type CopyPalBlockFn = fn(
-    t: &mut Rav1dTaskContext,
-    f: &Rav1dFrameData,
-    bx4: usize,
-    by4: usize,
-    bw4: usize,
-    bh4: usize,
-) -> ();
+pub(crate) type CopyPalBlockFn =
+    fn(t: &mut Rav1dTaskContext, f: &SbFrame, bx4: usize, by4: usize, bw4: usize, bh4: usize) -> ();
 
 pub(crate) type ReadPalPlaneFn = fn(
     t: &mut Rav1dTaskContext,
-    f: &Rav1dFrameData,
+    f: &SbFrame,
     ts_c: &mut Rav1dTileStateContext,
     pl: bool,
     sz_ctx: u8,
@@ -135,7 +124,7 @@ pub(crate) type ReadPalPlaneFn = fn(
 
 pub(crate) type ReadPalUVFn = fn(
     t: &mut Rav1dTaskContext,
-    f: &Rav1dFrameData,
+    f: &SbFrame,
     ts_c: &mut Rav1dTileStateContext,
     sz_ctx: u8,
     bx4: usize,
@@ -534,7 +523,7 @@ fn case_set_disjoint<const UP_TO: usize, const WITH_DEFAULT: bool, T>(
 
 #[inline(always)]
 fn decode_coefs<BD: BitDepth>(
-    f: &Rav1dFrameData,
+    f: &SbFrame,
     frame_hdr: &Rav1dFrameHeader,
     ts: &Rav1dTileState,
     ts_c: &mut Rav1dTileStateContext,
@@ -1367,7 +1356,7 @@ enum CfSelect {
 }
 
 fn read_coef_tree<BD: BitDepth>(
-    f: &Rav1dFrameData,
+    f: &SbFrame,
     t: &mut Rav1dTaskContext,
     mut ts_c: Option<&mut Rav1dTileStateContext>,
     bs: BlockSize,
@@ -1469,19 +1458,19 @@ fn read_coef_tree<BD: BitDepth>(
         let cf =
             if t.frame_thread.pass != 0 {
                 let p = t.frame_thread.pass & 1;
-                CfSelect::Frame(f.ts[t.ts].frame_thread[p as usize].cf.get_update(|i| {
+                CfSelect::Frame(f.ts.frame_thread[p as usize].cf.get_update(|i| {
                     i + cmp::min(t_dim.w, 8) as u32 * cmp::min(t_dim.h, 8) as u32 * 16
                 }))
             } else {
                 CfSelect::Task
             };
-        let ts = &f.ts[t.ts];
+        let ts = f.ts;
         // Only pass 2 has no `ts_c`.
         if let Some(ts_c) = ts_c.as_deref_mut() {
             {
                 // Keep these borrowed until `cf_ctx` has been written back below,
                 // so that the ctx is looked up and bounds checked only once.
-                let mut a_lcoef = f.a[t.a].lcoef.index_mut(bx4..bx4 + txw as usize);
+                let mut a_lcoef = f.a.lcoef.index_mut(bx4..bx4 + txw as usize);
                 let mut l_lcoef = t.l.lcoef.index_mut(by4..by4 + txh as usize);
                 eob = decode_coefs::<BD>(
                     f,
@@ -1527,11 +1516,11 @@ fn read_coef_tree<BD: BitDepth>(
                 },
             );
             if t.frame_thread.pass == 1 {
-                let cbi_idx = f.ts[t.ts].frame_thread[1].cbi_idx.get_update(|i| i + 1);
+                let cbi_idx = f.ts.frame_thread[1].cbi_idx.get_update(|i| i + 1);
                 f.frame_thread.cbi[cbi_idx as usize].set(CodedBlockInfo::new(eob as i16, txtp));
             }
         } else {
-            let cbi_idx = f.ts[t.ts].frame_thread[0].cbi_idx.get_update(|i| i + 1);
+            let cbi_idx = f.ts.frame_thread[0].cbi_idx.get_update(|i| i + 1);
             let cbi = f.frame_thread.cbi[cbi_idx as usize].get();
             eob = cbi.eob().into();
             txtp = cbi.txtp();
@@ -1566,7 +1555,7 @@ fn read_coef_tree<BD: BitDepth>(
 }
 
 pub(crate) fn rav1d_read_coef_blocks<BD: BitDepth>(
-    f: &Rav1dFrameData,
+    f: &SbFrame,
     t: &mut Rav1dTaskContext,
     ts_c: &mut Rav1dTileStateContext,
     bs: BlockSize,
@@ -1582,7 +1571,7 @@ pub(crate) fn rav1d_read_coef_blocks<BD: BitDepth>(
 
 #[inline(never)]
 fn read_coef_blocks_generic<BD: BitDepth>(
-    f: &Rav1dFrameData,
+    f: &SbFrame,
     t: &mut Rav1dTaskContext,
     ts_c: &mut Rav1dTileStateContext,
     bs: BlockSize,
@@ -1594,7 +1583,7 @@ fn read_coef_blocks_generic<BD: BitDepth>(
 
 #[inline(always)]
 fn read_coef_blocks<BD: BitDepth>(
-    f: &Rav1dFrameData,
+    f: &SbFrame,
     t: &mut Rav1dTaskContext,
     ts_c: &mut Rav1dTileStateContext,
     bs: BlockSize,
@@ -1618,14 +1607,14 @@ fn read_coef_blocks<BD: BitDepth>(
 
     if b.skip != 0 {
         case_set_disjoint::<32, false, _>(
-            [&t.l.lcoef, &f.a[t.a].lcoef],
+            [&t.l.lcoef, &f.a.lcoef],
             [bh4 as usize, bw4 as usize],
             [by4, bx4],
             0x40,
         );
         if has_chroma {
             CaseSet::<32, false>::many(
-                [&t.l, &f.a[t.a]],
+                [&t.l, f.a],
                 [cbh4 as usize, cbw4 as usize],
                 [cby4, cbx4],
                 #[inline(always)]
@@ -1639,7 +1628,7 @@ fn read_coef_blocks<BD: BitDepth>(
         return;
     }
 
-    let ts = &f.ts[t.ts];
+    let ts = f.ts;
     let frame_hdr = f.frame_hdr();
     let w4 = cmp::min(bw4 as c_int, f.bw - t.b.x) as u8;
     let h4 = cmp::min(bh4 as c_int, f.bh - t.b.y) as u8;
@@ -1704,7 +1693,7 @@ fn read_coef_blocks<BD: BitDepth>(
                                 ts_c,
                                 &mut t.scratch,
                                 &mut t.cf,
-                                &mut f.a[t.a].lcoef.index_mut((a_start.., ..a_len)),
+                                &mut f.a.lcoef.index_mut((a_start.., ..a_len)),
                                 &mut t.l.lcoef.index_mut((l_start.., ..l_len)),
                                 intra.tx,
                                 bs,
@@ -1724,7 +1713,7 @@ fn read_coef_blocks<BD: BitDepth>(
                             f.frame_thread.cbi[cbi_idx as usize]
                                 .set(CodedBlockInfo::new(eob as i16, txtp));
                             case_set_disjoint::<16, true, _>(
-                                [&t.l.lcoef, &f.a[t.a].lcoef],
+                                [&t.l.lcoef, &f.a.lcoef],
                                 [
                                     cmp::min(t_dim.h as i32, f.bh - t.b.y) as usize,
                                     cmp::min(t_dim.w as i32, f.bw - t.b.x) as usize,
@@ -1771,7 +1760,7 @@ fn read_coef_blocks<BD: BitDepth>(
                         };
                         let a_start = cbx4 + x as usize;
                         let a_len = uv_t_dim.w as usize;
-                        let a_ccoef = &f.a[t.a].ccoef[pl];
+                        let a_ccoef = &f.a.ccoef[pl];
                         let l_start = cby4 + y as usize;
                         let l_len = uv_t_dim.h as usize;
                         let l_ccoef = &t.l.ccoef[pl];
@@ -1845,7 +1834,7 @@ enum MaybeTempPixels<'a, TmpStride> {
 }
 
 fn mc<BD: BitDepth>(
-    f: &Rav1dFrameData,
+    f: &SbFrame,
     emu_edge: &mut ScratchEmuEdge,
     b: Bxy,
     dst: MaybeTempPixels<()>,
@@ -1885,7 +1874,7 @@ fn mc<BD: BitDepth>(
 /// The unscaled reference case of [`mc`].
 #[inline(never)]
 fn mc_unscaled_generic<BD: BitDepth>(
-    f: &Rav1dFrameData,
+    f: &SbFrame,
     emu_edge: &mut ScratchEmuEdge,
     dst: MaybeTempPixels<()>,
     bw4: c_int,
@@ -1906,7 +1895,7 @@ fn mc_unscaled_generic<BD: BitDepth>(
 
 #[inline(always)]
 fn mc_unscaled<BD: BitDepth>(
-    f: &Rav1dFrameData,
+    f: &SbFrame,
     emu_edge: &mut ScratchEmuEdge,
     dst: MaybeTempPixels<()>,
     bw4: c_int,
@@ -1992,7 +1981,7 @@ fn mc_unscaled<BD: BitDepth>(
 /// and thus kept out of line to keep [`mc`] itself small.
 #[inline(never)]
 fn mc_scaled<BD: BitDepth>(
-    f: &Rav1dFrameData,
+    f: &SbFrame,
     emu_edge: &mut ScratchEmuEdge,
     b: Bxy,
     dst: MaybeTempPixels<()>,
@@ -2095,7 +2084,7 @@ fn mc_scaled<BD: BitDepth>(
 }
 
 fn obmc<BD: BitDepth>(
-    f: &Rav1dFrameData,
+    f: &SbFrame,
     t: &mut Rav1dTaskContext,
     dst: Rav1dPictureDataComponentOffset,
     b_dim: &[u8; 4],
@@ -2117,7 +2106,7 @@ fn obmc<BD: BitDepth>(
 
 #[inline(never)]
 fn obmc_inner_generic<BD: BitDepth>(
-    f: &Rav1dFrameData,
+    f: &SbFrame,
     t: &mut Rav1dTaskContext,
     dst: Rav1dPictureDataComponentOffset,
     b_dim: &[u8; 4],
@@ -2134,7 +2123,7 @@ fn obmc_inner_generic<BD: BitDepth>(
 
 #[inline(always)]
 fn obmc_inner<BD: BitDepth>(
-    f: &Rav1dFrameData,
+    f: &SbFrame,
     t: &mut Rav1dTaskContext,
     dst: Rav1dPictureDataComponentOffset,
     b_dim: &[u8; 4],
@@ -2152,12 +2141,12 @@ fn obmc_inner<BD: BitDepth>(
     let lap = scratch.lap_inter.lap_mut::<BD>();
     let h_mul = 4 >> ss_hor;
     let v_mul = 4 >> ss_ver;
-    let ts = &f.ts[t.ts];
+    let ts = f.ts;
 
     if t.b.y > ts.tiling.row_start
         && (pl == 0 || b_dim[0] as c_int * h_mul + b_dim[1] as c_int * v_mul >= 16)
     {
-        let a_filter = &f.a[t.a].filter;
+        let a_filter = &f.a.filter;
         let mut i = 0;
         let mut x = 0;
         while x < w4 && i < cmp::min(b_dim[2], 4) {
@@ -2256,7 +2245,7 @@ fn obmc_inner<BD: BitDepth>(
 }
 
 fn warp_affine<BD: BitDepth>(
-    f: &Rav1dFrameData,
+    f: &SbFrame,
     emu_edge: &mut ScratchEmuEdge,
     b: Bxy,
     dst: MaybeTempPixels<usize>,
@@ -2279,7 +2268,7 @@ fn warp_affine<BD: BitDepth>(
 
 #[inline(never)]
 fn warp_affine_inner_generic<BD: BitDepth>(
-    f: &Rav1dFrameData,
+    f: &SbFrame,
     emu_edge: &mut ScratchEmuEdge,
     b: Bxy,
     dst: MaybeTempPixels<usize>,
@@ -2295,7 +2284,7 @@ fn warp_affine_inner_generic<BD: BitDepth>(
 
 #[inline(always)]
 fn warp_affine_inner<BD: BitDepth>(
-    f: &Rav1dFrameData,
+    f: &SbFrame,
     emu_edge: &mut ScratchEmuEdge,
     b: Bxy,
     mut dst: MaybeTempPixels<usize>,
@@ -2387,7 +2376,7 @@ fn warp_affine_inner<BD: BitDepth>(
 }
 
 pub(crate) fn rav1d_recon_b_intra<BD: BitDepth>(
-    f: &Rav1dFrameData,
+    f: &SbFrame,
     t: &mut Rav1dTaskContext,
     ts_c: Option<&mut Rav1dTileStateContext>,
     bs: BlockSize,
@@ -2414,7 +2403,7 @@ pub(crate) fn rav1d_recon_b_intra<BD: BitDepth>(
 
 #[inline(never)]
 fn recon_b_intra_generic<BD: BitDepth>(
-    f: &Rav1dFrameData,
+    f: &SbFrame,
     t: &mut Rav1dTaskContext,
     ts_c: Option<&mut Rav1dTileStateContext>,
     bs: BlockSize,
@@ -2428,7 +2417,7 @@ fn recon_b_intra_generic<BD: BitDepth>(
 
 #[inline(always)]
 fn recon_b_intra<BD: BitDepth>(
-    f: &Rav1dFrameData,
+    f: &SbFrame,
     t: &mut Rav1dTaskContext,
     mut ts_c: Option<&mut Rav1dTileStateContext>,
     bs: BlockSize,
@@ -2439,8 +2428,8 @@ fn recon_b_intra<BD: BitDepth>(
 ) {
     let bd = BD::from_c(f.bitdepth_max);
     let cur_data = &f.cur.data.as_ref().unwrap().data;
-    let ts = &f.ts[t.ts];
-    let a_ctx = &f.a[t.a];
+    let ts = f.ts;
+    let a_ctx = f.a;
     let frame_hdr = f.frame_hdr();
 
     let bx4 = t.b.x & 31;
@@ -2466,7 +2455,7 @@ fn recon_b_intra<BD: BitDepth>(
     let cbw4 = bw4 + ss_hor >> ss_hor;
     let cbh4 = bh4 + ss_ver >> ss_ver;
 
-    let intra_edge_filter = f.seq_hdr.as_ref().unwrap().intra_edge_filter;
+    let intra_edge_filter = f.seq_hdr().intra_edge_filter;
     let intra_edge_filter_flag = (intra_edge_filter as c_int) << 10;
 
     for init_y in (0..h4).step_by(16) {
@@ -3103,7 +3092,7 @@ fn recon_b_intra<BD: BitDepth>(
 #[cold]
 #[inline(never)]
 fn recon_b_inter_intrabc<BD: BitDepth>(
-    f: &Rav1dFrameData,
+    f: &SbFrame,
     t: &mut Rav1dTaskContext,
     cur_data: &[Rav1dPictureDataComponent; 3],
     y_dst: Rav1dPictureDataComponentOffset,
@@ -3156,7 +3145,7 @@ fn recon_b_inter_intrabc<BD: BitDepth>(
 }
 
 pub(crate) fn rav1d_recon_b_inter<BD: BitDepth>(
-    f: &Rav1dFrameData,
+    f: &SbFrame,
     t: &mut Rav1dTaskContext,
     ts_c: Option<&mut Rav1dTileStateContext>,
     bs: BlockSize,
@@ -3175,7 +3164,7 @@ pub(crate) fn rav1d_recon_b_inter<BD: BitDepth>(
 
 #[inline(never)]
 fn recon_b_inter_generic<BD: BitDepth>(
-    f: &Rav1dFrameData,
+    f: &SbFrame,
     t: &mut Rav1dTaskContext,
     ts_c: Option<&mut Rav1dTileStateContext>,
     bs: BlockSize,
@@ -3188,7 +3177,7 @@ fn recon_b_inter_generic<BD: BitDepth>(
 
 #[inline(always)]
 fn recon_b_inter<BD: BitDepth>(
-    f: &Rav1dFrameData,
+    f: &SbFrame,
     t: &mut Rav1dTaskContext,
     mut ts_c: Option<&mut Rav1dTileStateContext>,
     bs: BlockSize,
@@ -3199,7 +3188,7 @@ fn recon_b_inter<BD: BitDepth>(
     let bd = BD::from_c(f.bitdepth_max);
     let cur_data = &f.cur.data.as_ref().unwrap().data;
 
-    let ts = &f.ts[t.ts];
+    let ts = f.ts;
     let bx4 = t.b.x & 31;
     let by4 = t.b.y & 31;
     let ss_ver = (layout == Rav1dPixelLayout::I420) as c_int;
@@ -3231,7 +3220,7 @@ fn recon_b_inter<BD: BitDepth>(
         + 4 * (t.b.y as isize * y_dst.pixel_stride::<BD>() + t.b.x as isize);
     let uvdstoff = 4
         * ((t.b.x >> ss_hor) as isize + (t.b.y >> ss_ver) as isize * BD::pxstride(f.cur.stride[1]));
-    let frame_hdr = &***f.frame_hdr.as_ref().unwrap();
+    let frame_hdr = f.frame_hdr();
     if frame_hdr.frame_type.is_key_or_intra() {
         // intrabc
         assert!(!frame_hdr.size.super_res.enabled);
@@ -3628,8 +3617,8 @@ fn recon_b_inter<BD: BitDepth>(
                 }
                 if bh4 == ss_ver {
                     let top_filter_2d = DAV1D_FILTER_2D
-                        [*f.a[t.a].filter[1].index(bx4 as usize) as usize]
-                        [*f.a[t.a].filter[0].index(bx4 as usize) as usize];
+                        [*f.a.filter[1].index(bx4 as usize) as usize]
+                        [*f.a.filter[0].index(bx4 as usize) as usize];
                     for pl in 0..2 {
                         let r = *f.rf.r.index(r[0] + t.b.x as usize);
                         mc::<BD>(
@@ -3840,14 +3829,14 @@ fn recon_b_inter<BD: BitDepth>(
     if b.skip != 0 {
         // reset coef contexts
         case_set_disjoint::<32, false, _>(
-            [&t.l.lcoef, &f.a[t.a].lcoef],
+            [&t.l.lcoef, &f.a.lcoef],
             [bh4 as usize, bw4 as usize],
             [by4 as usize, bx4 as usize],
             0x40,
         );
         if has_chroma {
             CaseSet::<32, false>::many(
-                [&t.l, &f.a[t.a]],
+                [&t.l, f.a],
                 [cbh4 as usize, cbw4 as usize],
                 [cby4 as usize, cbx4 as usize],
                 #[inline(always)]
@@ -3864,7 +3853,7 @@ fn recon_b_inter<BD: BitDepth>(
     let uvtx = &DAV1D_TXFM_DIMENSIONS[b.uvtx as usize];
     let ytx = &DAV1D_TXFM_DIMENSIONS[inter.max_ytx as usize];
     let tx_split = [inter.tx_split0 as u16, inter.tx_split1];
-    let a_ctx = &f.a[t.a];
+    let a_ctx = f.a;
 
     for init_y in (0..bh4).step_by(16) {
         for init_x in (0..bw4).step_by(16) {
@@ -4229,7 +4218,7 @@ pub(crate) fn rav1d_backup_ipred_edge<BD: BitDepth>(f: &Rav1dFrameData, t: &mut 
 
 pub(crate) fn rav1d_copy_pal_block_y<BD: BitDepth>(
     t: &mut Rav1dTaskContext,
-    f: &Rav1dFrameData,
+    f: &SbFrame,
     bx4: usize,
     by4: usize,
     bw4: usize,
@@ -4254,7 +4243,7 @@ pub(crate) fn rav1d_copy_pal_block_y<BD: BitDepth>(
 
 pub(crate) fn rav1d_copy_pal_block_uv<BD: BitDepth>(
     t: &mut Rav1dTaskContext,
-    f: &Rav1dFrameData,
+    f: &SbFrame,
     bx4: usize,
     by4: usize,
     bw4: usize,
@@ -4283,7 +4272,7 @@ pub(crate) fn rav1d_copy_pal_block_uv<BD: BitDepth>(
 /// Return `pal_sz`.
 pub(crate) fn rav1d_read_pal_plane<BD: BitDepth>(
     t: &mut Rav1dTaskContext,
-    f: &Rav1dFrameData,
+    f: &SbFrame,
     ts_c: &mut Rav1dTileStateContext,
     pl: bool,
     sz_ctx: u8,
@@ -4312,7 +4301,7 @@ pub(crate) fn rav1d_read_pal_plane<BD: BitDepth>(
         if pl {
             t.pal_sz_uv[0][bx4]
         } else {
-            *f.a[t.a].pal_sz.index(bx4)
+            *f.a.pal_sz.index(bx4)
         }
     } else {
         0
@@ -4474,7 +4463,7 @@ pub(crate) fn rav1d_read_pal_plane<BD: BitDepth>(
 /// Return `pal_sz[1]`.
 pub(crate) fn rav1d_read_pal_uv<BD: BitDepth>(
     t: &mut Rav1dTaskContext,
-    f: &Rav1dFrameData,
+    f: &SbFrame,
     ts_c: &mut Rav1dTileStateContext,
     sz_ctx: u8,
     bx4: usize,
