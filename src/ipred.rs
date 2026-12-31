@@ -20,9 +20,7 @@ use crate::include::common::bitdepth::bpc_fn;
 use crate::include::common::bitdepth::{AsPrimitive, BitDepth, DynPixel, BPC};
 use crate::include::common::intops::{apply_sign, iclip};
 use crate::include::dav1d::headers::Rav1dPixelLayoutSubSampled;
-use crate::include::dav1d::picture::{
-    FFISafeRav1dPictureDataComponentOffset, Rav1dPictureDataComponentOffset,
-};
+use crate::include::dav1d::picture::{FFISafePictureOffset, Rav1dPictureDataComponentOffset};
 use crate::internal::{SCRATCH_AC_TXTP_LEN, SCRATCH_EDGE_LEN};
 use crate::levels::{
     DC_128_PRED, DC_PRED, FILTER_PRED, HOR_PRED, LEFT_DC_PRED, N_IMPL_INTRA_PRED_MODES, PAETH_PRED,
@@ -45,7 +43,7 @@ wrap_fn_ptr!(pub unsafe extern "C" fn angular_ipred(
     max_height: c_int,
     bitdepth_max: c_int,
     _topleft_off: usize,
-    _dst: FFISafeRav1dPictureDataComponentOffset,
+    _dst: FFISafePictureOffset,
 ) -> ());
 
 impl angular_ipred::Fn {
@@ -65,7 +63,7 @@ impl angular_ipred::Fn {
         let stride = dst.stride();
         let topleft = topleft[topleft_off..].as_ptr().cast();
         let bd = bd.into_c();
-        let dst = dst.into_ffi_safe();
+        let dst = dst.as_ffi_safe();
         // SAFETY: Fallbacks are safe; asm is supposed to do the same, where the fallbacks are:
         // * `fn splat_dc`
         // * `fn ipred_{v,h}_rust`
@@ -100,7 +98,7 @@ wrap_fn_ptr!(pub unsafe extern "C" fn cfl_ac(
     h_pad: c_int,
     cw: c_int,
     ch: c_int,
-    _y: FFISafeRav1dPictureDataComponentOffset,
+    _y: FFISafePictureOffset,
 ) -> ());
 
 impl cfl_ac::Fn {
@@ -115,7 +113,7 @@ impl cfl_ac::Fn {
     ) {
         let y_ptr = y.as_ptr::<BD>().cast();
         let stride = y.stride();
-        let y = y.into_ffi_safe();
+        let y = y.as_ffi_safe();
         // SAFETY: Fallback `fn cfl_ac_rust` is safe; asm is supposed to do the same.
         unsafe { self.get()(ac, y_ptr, stride, w_pad, h_pad, cw, ch, y) }
     }
@@ -131,7 +129,7 @@ wrap_fn_ptr!(pub unsafe extern "C" fn cfl_pred(
     alpha: c_int,
     bitdepth_max: c_int,
     _topleft_off: usize,
-    _dst: FFISafeRav1dPictureDataComponentOffset,
+    _dst: FFISafePictureOffset,
 ) -> ());
 
 impl cfl_pred::Fn {
@@ -150,7 +148,7 @@ impl cfl_pred::Fn {
         let stride = dst.stride();
         let topleft = topleft[topleft_off..].as_ptr().cast();
         let bd = bd.into_c();
-        let dst = dst.into_ffi_safe();
+        let dst = dst.as_ffi_safe();
         // SAFETY: Fallback `fn cfl_pred` is safe; asm is supposed to do the same.
         unsafe {
             self.get()(
@@ -176,7 +174,7 @@ wrap_fn_ptr!(pub unsafe extern "C" fn pal_pred(
     idx: *const u8,
     w: c_int,
     h: c_int,
-    _dst: FFISafeRav1dPictureDataComponentOffset,
+    _dst: FFISafePictureOffset,
 ) -> ());
 
 impl pal_pred::Fn {
@@ -194,7 +192,7 @@ impl pal_pred::Fn {
         let stride = dst.stride();
         let pal = pal.as_ptr().cast();
         let idx = idx[..(w * h) as usize / 2].as_ptr();
-        let dst = dst.into_ffi_safe();
+        let dst = dst.as_ffi_safe();
         // SAFETY: Fallback `fn pal_pred_rust` is safe; asm is supposed to do the same.
         unsafe { self.get()(dst_ptr, stride, pal, idx, w, h, dst) }
     }
@@ -380,11 +378,11 @@ unsafe extern "C" fn ipred_dc_c_erased<BD: BitDepth, const DC_GEN: u8>(
     _max_height: c_int,
     bitdepth_max: c_int,
     topleft_off: usize,
-    dst: FFISafeRav1dPictureDataComponentOffset,
+    dst: FFISafePictureOffset,
 ) {
     let dc_gen = DcGen::from_repr(DC_GEN).unwrap();
 
-    // SAFETY: Was passed as `WithOffset::into_ffi_safe(_)` in `angular_ipred::Fn::call`.
+    // SAFETY: Was passed as `WithOffset::as_ffi_safe(_)` in `angular_ipred::Fn::call`.
     let dst = unsafe { FFISafe::from_with_offset(dst) };
     // SAFETY: `fn angular_ipred::Fn::call` makes `topleft` `topleft_off` from the beginning of the array.
     let topleft = unsafe { reconstruct_topleft::<BD>(topleft, topleft_off) };
@@ -407,11 +405,11 @@ unsafe extern "C" fn ipred_cfl_c_erased<BD: BitDepth, const DC_GEN: u8>(
     alpha: c_int,
     bitdepth_max: c_int,
     topleft_off: usize,
-    dst: FFISafeRav1dPictureDataComponentOffset,
+    dst: FFISafePictureOffset,
 ) {
     let dc_gen = DcGen::from_repr(DC_GEN).unwrap();
 
-    // SAFETY: Was passed as `WithOffset::into_ffi_safe(_)` in `cfl_pred::Fn::call`.
+    // SAFETY: Was passed as `WithOffset::as_ffi_safe(_)` in `cfl_pred::Fn::call`.
     let dst = unsafe { FFISafe::from_with_offset(dst) };
     // SAFETY: `fn cfl_pred::Fn::call` makes `topleft` `topleft_off` from the beginning of the array.
     let topleft = unsafe { reconstruct_topleft::<BD>(topleft, topleft_off) };
@@ -435,9 +433,9 @@ unsafe extern "C" fn ipred_dc_128_c_erased<BD: BitDepth>(
     _max_height: c_int,
     bitdepth_max: c_int,
     _topleft_off: usize,
-    dst: FFISafeRav1dPictureDataComponentOffset,
+    dst: FFISafePictureOffset,
 ) {
-    // SAFETY: Was passed as `WithOffset::into_ffi_safe(_)` in `angular_ipred::Fn::call`.
+    // SAFETY: Was passed as `WithOffset::as_ffi_safe(_)` in `angular_ipred::Fn::call`.
     let dst = unsafe { FFISafe::from_with_offset(dst) };
     let bd = BD::from_c(bitdepth_max);
     let dc = bd.bitdepth_max().as_::<c_int>() + 1 >> 1;
@@ -458,9 +456,9 @@ unsafe extern "C" fn ipred_cfl_128_c_erased<BD: BitDepth>(
     alpha: c_int,
     bitdepth_max: c_int,
     _topleft_off: usize,
-    dst: FFISafeRav1dPictureDataComponentOffset,
+    dst: FFISafePictureOffset,
 ) {
-    // SAFETY: Was passed as `WithOffset::into_ffi_safe(_)` in `cfl_pred::Fn::call`.
+    // SAFETY: Was passed as `WithOffset::as_ffi_safe(_)` in `cfl_pred::Fn::call`.
     let dst = unsafe { FFISafe::from_with_offset(dst) };
     let bd = BD::from_c(bitdepth_max);
     let dc = bd.bitdepth_max().as_::<c_int>() + 1 >> 1;
@@ -502,9 +500,9 @@ unsafe extern "C" fn ipred_v_c_erased<BD: BitDepth>(
     _max_height: c_int,
     _bitdepth_max: c_int,
     topleft_off: usize,
-    dst: FFISafeRav1dPictureDataComponentOffset,
+    dst: FFISafePictureOffset,
 ) {
-    // SAFETY: Was passed as `WithOffset::into_ffi_safe(_)` in `angular_ipred::Fn::call`.
+    // SAFETY: Was passed as `WithOffset::as_ffi_safe(_)` in `angular_ipred::Fn::call`.
     let dst = unsafe { FFISafe::from_with_offset(dst) };
     // SAFETY: `fn angular_ipred::Fn::call` makes `topleft` `topleft_off` from the beginning of the array.
     let topleft = unsafe { reconstruct_topleft::<BD>(topleft, topleft_off) };
@@ -546,9 +544,9 @@ unsafe extern "C" fn ipred_h_c_erased<BD: BitDepth>(
     _max_height: c_int,
     _bitdepth_max: c_int,
     topleft_off: usize,
-    dst: FFISafeRav1dPictureDataComponentOffset,
+    dst: FFISafePictureOffset,
 ) {
-    // SAFETY: Was passed as `WithOffset::into_ffi_safe(_)` in `angular_ipred::Fn::call`.
+    // SAFETY: Was passed as `WithOffset::as_ffi_safe(_)` in `angular_ipred::Fn::call`.
     let dst = unsafe { FFISafe::from_with_offset(dst) };
     // SAFETY: `fn angular_ipred::Fn::call` makes `topleft` `topleft_off` from the beginning of the array.
     let topleft = unsafe { reconstruct_topleft::<BD>(topleft, topleft_off) };
@@ -604,9 +602,9 @@ unsafe extern "C" fn ipred_paeth_c_erased<BD: BitDepth>(
     _max_height: c_int,
     _bitdepth_max: c_int,
     topleft_off: usize,
-    dst: FFISafeRav1dPictureDataComponentOffset,
+    dst: FFISafePictureOffset,
 ) {
-    // SAFETY: Was passed as `WithOffset::into_ffi_safe(_)` in `angular_ipred::Fn::call`.
+    // SAFETY: Was passed as `WithOffset::as_ffi_safe(_)` in `angular_ipred::Fn::call`.
     let dst = unsafe { FFISafe::from_with_offset(dst) };
     // SAFETY: `fn angular_ipred::Fn::call` makes `topleft` `topleft_off` from the beginning of the array.
     let topleft = unsafe { reconstruct_topleft::<BD>(tl_ptr, topleft_off) };
@@ -655,9 +653,9 @@ unsafe extern "C" fn ipred_smooth_c_erased<BD: BitDepth>(
     _max_height: c_int,
     _bitdepth_max: c_int,
     topleft_off: usize,
-    dst: FFISafeRav1dPictureDataComponentOffset,
+    dst: FFISafePictureOffset,
 ) {
-    // SAFETY: Was passed as `WithOffset::into_ffi_safe(_)` in `angular_ipred::Fn::call`.
+    // SAFETY: Was passed as `WithOffset::as_ffi_safe(_)` in `angular_ipred::Fn::call`.
     let dst = unsafe { FFISafe::from_with_offset(dst) };
     // SAFETY: `fn angular_ipred::Fn::call` makes `topleft` `topleft_off` from the beginning of the array.
     let topleft = unsafe { reconstruct_topleft::<BD>(topleft, topleft_off) };
@@ -702,9 +700,9 @@ unsafe extern "C" fn ipred_smooth_v_c_erased<BD: BitDepth>(
     _max_height: c_int,
     _bitdepth_max: c_int,
     topleft_off: usize,
-    dst: FFISafeRav1dPictureDataComponentOffset,
+    dst: FFISafePictureOffset,
 ) {
-    // SAFETY: Was passed as `WithOffset::into_ffi_safe(_)` in `angular_ipred::Fn::call`.
+    // SAFETY: Was passed as `WithOffset::as_ffi_safe(_)` in `angular_ipred::Fn::call`.
     let dst = unsafe { FFISafe::from_with_offset(dst) };
     // SAFETY: `fn angular_ipred::Fn::call` makes `topleft` `topleft_off` from the beginning of the array.
     let topleft = unsafe { reconstruct_topleft::<BD>(topleft, topleft_off) };
@@ -749,9 +747,9 @@ unsafe extern "C" fn ipred_smooth_h_c_erased<BD: BitDepth>(
     _max_height: c_int,
     _bitdepth_max: c_int,
     topleft_off: usize,
-    dst: FFISafeRav1dPictureDataComponentOffset,
+    dst: FFISafePictureOffset,
 ) {
-    // SAFETY: Was passed as `WithOffset::into_ffi_safe(_)` in `angular_ipred::Fn::call`.
+    // SAFETY: Was passed as `WithOffset::as_ffi_safe(_)` in `angular_ipred::Fn::call`.
     let dst = unsafe { FFISafe::from_with_offset(dst) };
     // SAFETY: `fn angular_ipred::Fn::call` makes `topleft` `topleft_off` from the beginning of the array.
     let topleft = unsafe { reconstruct_topleft::<BD>(topleft, topleft_off) };
@@ -1185,9 +1183,9 @@ unsafe extern "C" fn ipred_z_c_erased<BD: BitDepth, const Z: usize>(
     max_height: c_int,
     bitdepth_max: c_int,
     topleft_off: usize,
-    dst: FFISafeRav1dPictureDataComponentOffset,
+    dst: FFISafePictureOffset,
 ) {
-    // SAFETY: Was passed as `WithOffset::into_ffi_safe(_)` in `angular_ipred::Fn::call`.
+    // SAFETY: Was passed as `WithOffset::as_ffi_safe(_)` in `angular_ipred::Fn::call`.
     let dst = unsafe { FFISafe::from_with_offset(dst) };
     // SAFETY: `fn angular_ipred::Fn::call` makes `topleft` `topleft_off` from the beginning of the array.
     let topleft_in = unsafe { reconstruct_topleft::<BD>(topleft_in, topleft_off) };
@@ -1275,9 +1273,9 @@ unsafe extern "C" fn ipred_filter_c_erased<BD: BitDepth>(
     max_height: c_int,
     bitdepth_max: c_int,
     topleft_off: usize,
-    dst: FFISafeRav1dPictureDataComponentOffset,
+    dst: FFISafePictureOffset,
 ) {
-    // SAFETY: Was passed as `WithOffset::into_ffi_safe(_)` in `angular_ipred::Fn::call`.
+    // SAFETY: Was passed as `WithOffset::as_ffi_safe(_)` in `angular_ipred::Fn::call`.
     let dst = unsafe { FFISafe::from_with_offset(dst) };
     // SAFETY: `fn angular_ipred::Fn::call` makes `topleft` `topleft_off` from the beginning of the array.
     let topleft = unsafe { reconstruct_topleft::<BD>(topleft_in, topleft_off) };
@@ -1372,9 +1370,9 @@ unsafe extern "C" fn cfl_ac_c_erased<BD: BitDepth, const IS_SS_HOR: bool, const 
     h_pad: c_int,
     cw: c_int,
     ch: c_int,
-    y: FFISafeRav1dPictureDataComponentOffset,
+    y: FFISafePictureOffset,
 ) {
-    // SAFETY: Was passed as `WithOffset::into_ffi_safe(_)` in `cfl_ac::Fn::call`.
+    // SAFETY: Was passed as `WithOffset::as_ffi_safe(_)` in `cfl_ac::Fn::call`.
     let y = unsafe { FFISafe::from_with_offset(y) };
     let cw = cw as usize;
     let ch = ch as usize;
@@ -1417,7 +1415,7 @@ unsafe extern "C" fn pal_pred_c_erased<BD: BitDepth>(
     idx: *const u8,
     w: c_int,
     h: c_int,
-    dst: FFISafeRav1dPictureDataComponentOffset,
+    dst: FFISafePictureOffset,
 ) {
     // SAFETY: Was passed as `FFISafe::new(dst)` in `pal_pred::Fn::call`.
     let dst = unsafe { FFISafe::from_with_offset(dst) };
@@ -1964,7 +1962,7 @@ mod neon {
         max_height: c_int,
         bitdepth_max: c_int,
         topleft_off: usize,
-        _dst: FFISafeRav1dPictureDataComponentOffset,
+        _dst: FFISafePictureOffset,
     ) {
         let dst = dst.cast();
         // SAFETY: Reconstructed from args passed by `angular_ipred::Fn::call`.
