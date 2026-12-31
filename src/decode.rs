@@ -22,6 +22,7 @@ use crate::env::{
     gather_left_partition_prob, gather_top_partition_prob, get_comp_ctx, get_comp_dir_ctx,
     get_cur_frame_segid, get_drl_context, get_filter_ctx, get_gmv_2d, get_intra_ctx,
     get_jnt_comp_ctx, get_mask_comp_ctx, get_partition_ctx, get_poc_diff, get_tx_ctx, BlockContext,
+    RefVotes,
 };
 use crate::error::{Rav1dError, Rav1dResult};
 use crate::extensions::OptionError as _;
@@ -2324,23 +2325,33 @@ fn decode_b_first_pass(
             }
         } else if is_comp {
             let dir_ctx = get_comp_dir_ctx(ta, &t.l, by4, bx4, have_top, have_left);
+            let ref_votes = RefVotes::try_new(ta, &t.l, by4, bx4, have_top, have_left);
             let r#ref = if rav1d_msac_decode_bool_adapt(
                 &mut ts_c.msac,
                 &mut ts_c.cdf.mi.comp_dir[dir_ctx as usize],
             ) {
                 // bidir - first reference (fw)
-                let ctx1 = av1_get_fwd_ref_ctx(ta, &t.l, by4, bx4, have_top, have_left);
+                let ctx1 = ref_votes.map_or_else(
+                    || av1_get_fwd_ref_ctx(ta, &t.l, by4, bx4, have_top, have_left),
+                    RefVotes::fwd_ref_ctx,
+                );
                 let ref0 = if rav1d_msac_decode_bool_adapt(
                     &mut ts_c.msac,
                     &mut ts_c.cdf.mi.comp_fwd_ref[0][ctx1 as usize],
                 ) {
-                    let ctx2 = av1_get_fwd_ref_2_ctx(ta, &t.l, by4, bx4, have_top, have_left);
+                    let ctx2 = ref_votes.map_or_else(
+                        || av1_get_fwd_ref_2_ctx(ta, &t.l, by4, bx4, have_top, have_left),
+                        RefVotes::fwd_ref_2_ctx,
+                    );
                     2 + rav1d_msac_decode_bool_adapt(
                         &mut ts_c.msac,
                         &mut ts_c.cdf.mi.comp_fwd_ref[2][ctx2 as usize],
                     ) as i8
                 } else {
-                    let ctx2 = av1_get_fwd_ref_1_ctx(ta, &t.l, by4, bx4, have_top, have_left);
+                    let ctx2 = ref_votes.map_or_else(
+                        || av1_get_fwd_ref_1_ctx(ta, &t.l, by4, bx4, have_top, have_left),
+                        RefVotes::fwd_ref_1_ctx,
+                    );
                     rav1d_msac_decode_bool_adapt(
                         &mut ts_c.msac,
                         &mut ts_c.cdf.mi.comp_fwd_ref[1][ctx2 as usize],
@@ -2348,14 +2359,20 @@ fn decode_b_first_pass(
                 };
 
                 // second reference (bw)
-                let ctx3 = av1_get_bwd_ref_ctx(ta, &t.l, by4, bx4, have_top, have_left);
+                let ctx3 = ref_votes.map_or_else(
+                    || av1_get_bwd_ref_ctx(ta, &t.l, by4, bx4, have_top, have_left),
+                    RefVotes::bwd_ref_ctx,
+                );
                 let ref1 = if rav1d_msac_decode_bool_adapt(
                     &mut ts_c.msac,
                     &mut ts_c.cdf.mi.comp_bwd_ref[0][ctx3 as usize],
                 ) {
                     6
                 } else {
-                    let ctx4 = av1_get_bwd_ref_1_ctx(ta, &t.l, by4, bx4, have_top, have_left);
+                    let ctx4 = ref_votes.map_or_else(
+                        || av1_get_bwd_ref_1_ctx(ta, &t.l, by4, bx4, have_top, have_left),
+                        RefVotes::bwd_ref_1_ctx,
+                    );
                     4 + rav1d_msac_decode_bool_adapt(
                         &mut ts_c.msac,
                         &mut ts_c.cdf.mi.comp_bwd_ref[1][ctx4 as usize],
@@ -2365,14 +2382,20 @@ fn decode_b_first_pass(
                 [ref0, ref1]
             } else {
                 // unidir
-                let uctx_p = av1_get_ref_ctx(ta, &t.l, by4, bx4, have_top, have_left);
+                let uctx_p = ref_votes.map_or_else(
+                    || av1_get_ref_ctx(ta, &t.l, by4, bx4, have_top, have_left),
+                    RefVotes::ref_ctx,
+                );
                 if rav1d_msac_decode_bool_adapt(
                     &mut ts_c.msac,
                     &mut ts_c.cdf.mi.comp_uni_ref[0][uctx_p as usize],
                 ) {
                     [4, 6]
                 } else {
-                    let uctx_p1 = av1_get_uni_p1_ctx(ta, &t.l, by4, bx4, have_top, have_left);
+                    let uctx_p1 = ref_votes.map_or_else(
+                        || av1_get_uni_p1_ctx(ta, &t.l, by4, bx4, have_top, have_left),
+                        RefVotes::uni_p1_ctx,
+                    );
                     let mut r#ref = [
                         0,
                         1 + rav1d_msac_decode_bool_adapt(
@@ -2382,8 +2405,10 @@ fn decode_b_first_pass(
                     ];
 
                     if r#ref[1] == 2 {
-                        let uctx_p2 =
-                            av1_get_fwd_ref_2_ctx(ta, &t.l, by4, bx4, have_top, have_left);
+                        let uctx_p2 = ref_votes.map_or_else(
+                            || av1_get_fwd_ref_2_ctx(ta, &t.l, by4, bx4, have_top, have_left),
+                            RefVotes::fwd_ref_2_ctx,
+                        );
                         r#ref[1] += rav1d_msac_decode_bool_adapt(
                             &mut ts_c.msac,
                             &mut ts_c.cdf.mi.comp_uni_ref[2][uctx_p2 as usize],
@@ -2656,37 +2681,56 @@ fn decode_b_first_pass(
             } else if let Some(_) = seg.filter(|seg| seg.globalmv != 0 || seg.skip != 0) {
                 0
             } else {
-                let ctx1 = av1_get_ref_ctx(ta, &t.l, by4, bx4, have_top, have_left);
+                let ref_votes = RefVotes::try_new(ta, &t.l, by4, bx4, have_top, have_left);
+                let ctx1 = ref_votes.map_or_else(
+                    || av1_get_ref_ctx(ta, &t.l, by4, bx4, have_top, have_left),
+                    RefVotes::ref_ctx,
+                );
                 let ref0 = if rav1d_msac_decode_bool_adapt(
                     &mut ts_c.msac,
                     &mut ts_c.cdf.mi.r#ref[0][ctx1 as usize],
                 ) {
-                    let ctx2 = av1_get_bwd_ref_ctx(ta, &t.l, by4, bx4, have_top, have_left);
+                    let ctx2 = ref_votes.map_or_else(
+                        || av1_get_bwd_ref_ctx(ta, &t.l, by4, bx4, have_top, have_left),
+                        RefVotes::bwd_ref_ctx,
+                    );
                     if rav1d_msac_decode_bool_adapt(
                         &mut ts_c.msac,
                         &mut ts_c.cdf.mi.r#ref[1][ctx2 as usize],
                     ) {
                         6
                     } else {
-                        let ctx3 = av1_get_bwd_ref_1_ctx(ta, &t.l, by4, bx4, have_top, have_left);
+                        let ctx3 = ref_votes.map_or_else(
+                            || av1_get_bwd_ref_1_ctx(ta, &t.l, by4, bx4, have_top, have_left),
+                            RefVotes::bwd_ref_1_ctx,
+                        );
                         4 + rav1d_msac_decode_bool_adapt(
                             &mut ts_c.msac,
                             &mut ts_c.cdf.mi.r#ref[5][ctx3 as usize],
                         ) as i8
                     }
                 } else {
-                    let ctx2 = av1_get_fwd_ref_ctx(ta, &t.l, by4, bx4, have_top, have_left);
+                    let ctx2 = ref_votes.map_or_else(
+                        || av1_get_fwd_ref_ctx(ta, &t.l, by4, bx4, have_top, have_left),
+                        RefVotes::fwd_ref_ctx,
+                    );
                     if rav1d_msac_decode_bool_adapt(
                         &mut ts_c.msac,
                         &mut ts_c.cdf.mi.r#ref[2][ctx2 as usize],
                     ) {
-                        let ctx3 = av1_get_fwd_ref_2_ctx(ta, &t.l, by4, bx4, have_top, have_left);
+                        let ctx3 = ref_votes.map_or_else(
+                            || av1_get_fwd_ref_2_ctx(ta, &t.l, by4, bx4, have_top, have_left),
+                            RefVotes::fwd_ref_2_ctx,
+                        );
                         2 + rav1d_msac_decode_bool_adapt(
                             &mut ts_c.msac,
                             &mut ts_c.cdf.mi.r#ref[4][ctx3 as usize],
                         ) as i8
                     } else {
-                        let ctx3 = av1_get_fwd_ref_1_ctx(ta, &t.l, by4, bx4, have_top, have_left);
+                        let ctx3 = ref_votes.map_or_else(
+                            || av1_get_fwd_ref_1_ctx(ta, &t.l, by4, bx4, have_top, have_left),
+                            RefVotes::fwd_ref_1_ctx,
+                        );
                         rav1d_msac_decode_bool_adapt(
                             &mut ts_c.msac,
                             &mut ts_c.cdf.mi.r#ref[3][ctx3 as usize],

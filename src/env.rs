@@ -338,32 +338,6 @@ pub fn get_mask_comp_ctx(a: &BlockContext, l: &BlockContext, yb4: c_int, xb4: c_
     cmp::min(a_ctx + l_ctx, 5)
 }
 
-/// Up to 4 small (`< 256`) counters packed into one register,
-/// which avoids a stack-allocated `[u8; N]` and its partial stores/loads.
-#[derive(Clone, Copy, Default)]
-struct Counts(u32);
-
-impl Counts {
-    #[inline(always)]
-    fn inc(&mut self, i: usize) {
-        debug_assert!(i < 4);
-        self.0 += 1 << (8 * (i & 3));
-    }
-
-    /// Increment counter `i` if `i < N`.
-    #[inline(always)]
-    fn inc_checked<const N: usize>(&mut self, i: usize) {
-        if i < N {
-            self.inc(i);
-        }
-    }
-
-    #[inline(always)]
-    fn get(&self, i: usize) -> u8 {
-        (self.0 >> (8 * (i & 3))) as u8
-    }
-}
-
 fn cmp_counts(c1: u8, c2: u8) -> u8 {
     use Ordering::*;
     match c1.cmp(&c2) {
@@ -373,7 +347,122 @@ fn cmp_counts(c1: u8, c2: u8) -> u8 {
     }
 }
 
-#[inline(always)]
+/// The seven reference comparisons read the same neighbors. Each four-bit
+/// field stores 4 plus the difference between the two counts. At most four
+/// references contribute, so every field stays in 0..=8 without carrying
+/// into or borrowing from its neighbor.
+#[derive(Clone, Copy)]
+pub(crate) struct RefVotes(i32);
+
+impl RefVotes {
+    // The seven four-bit counts occupy the low 28 bits.
+    const INVALID: i32 = 0x1000_0000;
+
+    /// On an unexpected active ID, defer to the individual helpers. Only
+    /// evaluate the selected queries, since their index ranges differ.
+    pub(crate) fn try_new(
+        a: &BlockContext,
+        l: &BlockContext,
+        yb4: c_int,
+        xb4: c_int,
+        have_top: bool,
+        have_left: bool,
+    ) -> Option<Self> {
+        let mut votes = 0x0444_4444;
+        if have_top && *a.intra.index(xb4 as usize) == 0 {
+            votes += Self::vote(*a.r#ref[0].index(xb4 as usize));
+            if a.comp_type.index(xb4 as usize).is_some() {
+                votes += Self::vote(*a.r#ref[1].index(xb4 as usize));
+            }
+        }
+        if have_left && *l.intra.index(yb4 as usize) == 0 {
+            votes += Self::vote(*l.r#ref[0].index(yb4 as usize));
+            if l.comp_type.index(yb4 as usize).is_some() {
+                votes += Self::vote(*l.r#ref[1].index(yb4 as usize));
+            }
+        }
+        // Up to four invalid slots add one marker each. The low part
+        // stays in 0..=0x0888_8888, so no carry or borrow crosses bit 28.
+        if votes >= Self::INVALID {
+            None
+        } else {
+            Some(Self(votes))
+        }
+    }
+
+    #[inline]
+    fn vote(reference: i8) -> i32 {
+        const fn pack(deltas: [i32; 7]) -> i32 {
+            let mut votes = 0;
+            let mut i = 0;
+            while i < 7 {
+                votes += deltas[i] << (4 * i);
+                i += 1;
+            }
+            votes
+        }
+
+        // Columns are ref, fwd, fwd1, fwd2, bwd, bwd1, uni_p1.
+        static DELTAS: [i32; 256] = {
+            let mut table = [RefVotes::INVALID; 256];
+            table[0] = pack([1, 1, 1, 0, 0, 0, 0]);
+            table[1] = pack([1, 1, -1, 0, 0, 0, 1]);
+            table[2] = pack([1, -1, 0, 1, 0, 0, -1]);
+            table[3] = pack([1, -1, 0, -1, 0, 0, -1]);
+            table[4] = pack([-1, 0, 0, 0, 1, 1, 0]);
+            table[5] = pack([-1, 0, 0, 0, 1, -1, 0]);
+            table[6] = pack([-1, 0, 0, 0, -1, 0, 0]);
+            table
+        };
+        // Preserve the full byte. Negative IDs map to slots 128..=255.
+        DELTAS[reference as u8 as usize]
+    }
+
+    #[inline]
+    fn context(self, shift: u32) -> u8 {
+        cmp_counts(((self.0 >> shift) & 15) as u8, 4)
+    }
+
+    #[inline]
+    pub(crate) fn ref_ctx(self) -> u8 {
+        self.context(0)
+    }
+
+    #[inline]
+    pub(crate) fn fwd_ref_ctx(self) -> u8 {
+        self.context(4)
+    }
+
+    #[inline]
+    pub(crate) fn fwd_ref_1_ctx(self) -> u8 {
+        self.context(8)
+    }
+
+    #[inline]
+    pub(crate) fn fwd_ref_2_ctx(self) -> u8 {
+        self.context(12)
+    }
+
+    #[inline]
+    pub(crate) fn bwd_ref_ctx(self) -> u8 {
+        self.context(16)
+    }
+
+    #[inline]
+    pub(crate) fn bwd_ref_1_ctx(self) -> u8 {
+        self.context(20)
+    }
+
+    #[inline]
+    pub(crate) fn uni_p1_ctx(self) -> u8 {
+        self.context(24)
+    }
+}
+
+// Keep the per-query bounds checks for unexpected reference IDs. For example,
+// 7 is ignored by the forward split but out of bounds for the backward split.
+#[cold]
+#[inline(never)]
 pub fn av1_get_ref_ctx(
     a: &BlockContext,
     l: &BlockContext,
@@ -382,26 +471,27 @@ pub fn av1_get_ref_ctx(
     have_top: bool,
     have_left: bool,
 ) -> u8 {
-    let mut cnt = Counts::default();
+    let mut cnt = [0; 2];
 
     if have_top && *a.intra.index(xb4 as usize) == 0 {
-        cnt.inc((*a.r#ref[0].index(xb4 as usize) >= 4) as usize);
+        cnt[(*a.r#ref[0].index(xb4 as usize) >= 4) as usize] += 1;
         if a.comp_type.index(xb4 as usize).is_some() {
-            cnt.inc((*a.r#ref[1].index(xb4 as usize) >= 4) as usize);
+            cnt[(*a.r#ref[1].index(xb4 as usize) >= 4) as usize] += 1;
         }
     }
 
     if have_left && *l.intra.index(yb4 as usize) == 0 {
-        cnt.inc((*l.r#ref[0].index(yb4 as usize) >= 4) as usize);
+        cnt[(*l.r#ref[0].index(yb4 as usize) >= 4) as usize] += 1;
         if l.comp_type.index(yb4 as usize).is_some() {
-            cnt.inc((*l.r#ref[1].index(yb4 as usize) >= 4) as usize);
+            cnt[(*l.r#ref[1].index(yb4 as usize) >= 4) as usize] += 1;
         }
     }
 
-    cmp_counts(cnt.get(0), cnt.get(1))
+    cmp_counts(cnt[0], cnt[1])
 }
 
-#[inline(always)]
+#[cold]
+#[inline(never)]
 pub fn av1_get_fwd_ref_ctx(
     a: &BlockContext,
     l: &BlockContext,
@@ -410,34 +500,38 @@ pub fn av1_get_fwd_ref_ctx(
     have_top: bool,
     have_left: bool,
 ) -> u8 {
-    let mut cnt = Counts::default();
+    let mut cnt = [0; 4];
 
     if have_top && *a.intra.index(xb4 as usize) == 0 {
         let ref0 = *a.r#ref[0].index(xb4 as usize);
         if ref0 < 4 {
-            cnt.inc(ref0 as usize);
+            cnt[ref0 as usize] += 1;
         }
         let ref1 = *a.r#ref[1].index(xb4 as usize);
         if a.comp_type.index(xb4 as usize).is_some() && ref1 < 4 {
-            cnt.inc(ref1 as usize);
+            cnt[ref1 as usize] += 1;
         }
     }
 
     if have_left && *l.intra.index(yb4 as usize) == 0 {
         let ref0 = *l.r#ref[0].index(yb4 as usize);
         if ref0 < 4 {
-            cnt.inc(ref0 as usize);
+            cnt[ref0 as usize] += 1;
         }
         let ref1 = *l.r#ref[1].index(yb4 as usize);
         if l.comp_type.index(yb4 as usize).is_some() && ref1 < 4 {
-            cnt.inc(ref1 as usize);
+            cnt[ref1 as usize] += 1;
         }
     }
 
-    cmp_counts(cnt.get(0) + cnt.get(1), cnt.get(2) + cnt.get(3))
+    cnt[0] += cnt[1];
+    cnt[2] += cnt[3];
+
+    cmp_counts(cnt[0], cnt[2])
 }
 
-#[inline(always)]
+#[cold]
+#[inline(never)]
 pub fn av1_get_fwd_ref_1_ctx(
     a: &BlockContext,
     l: &BlockContext,
@@ -446,34 +540,35 @@ pub fn av1_get_fwd_ref_1_ctx(
     have_top: bool,
     have_left: bool,
 ) -> u8 {
-    let mut cnt = Counts::default();
+    let mut cnt = [0; 2];
 
     if have_top && *a.intra.index(xb4 as usize) == 0 {
         let ref0 = *a.r#ref[0].index(xb4 as usize);
         if ref0 < 2 {
-            cnt.inc(ref0 as usize);
+            cnt[ref0 as usize] += 1;
         }
         let ref1 = *a.r#ref[1].index(xb4 as usize);
         if a.comp_type.index(xb4 as usize).is_some() && ref1 < 2 {
-            cnt.inc(ref1 as usize);
+            cnt[ref1 as usize] += 1;
         }
     }
 
     if have_left && *l.intra.index(yb4 as usize) == 0 {
         let ref0 = *l.r#ref[0].index(yb4 as usize);
         if ref0 < 2 {
-            cnt.inc(ref0 as usize);
+            cnt[ref0 as usize] += 1;
         }
         let ref1 = *l.r#ref[1].index(yb4 as usize);
         if l.comp_type.index(yb4 as usize).is_some() && ref1 < 2 {
-            cnt.inc(ref1 as usize);
+            cnt[ref1 as usize] += 1;
         }
     }
 
-    cmp_counts(cnt.get(0), cnt.get(1))
+    cmp_counts(cnt[0], cnt[1])
 }
 
-#[inline(always)]
+#[cold]
+#[inline(never)]
 pub fn av1_get_fwd_ref_2_ctx(
     a: &BlockContext,
     l: &BlockContext,
@@ -482,34 +577,35 @@ pub fn av1_get_fwd_ref_2_ctx(
     have_top: bool,
     have_left: bool,
 ) -> u8 {
-    let mut cnt = Counts::default();
+    let mut cnt = [0; 2];
 
     if have_top && *a.intra.index(xb4 as usize) == 0 {
         let ref0 = *a.r#ref[0].index(xb4 as usize);
         if (ref0 ^ 2) < 2 {
-            cnt.inc((ref0 - 2) as usize);
+            cnt[(ref0 - 2) as usize] += 1;
         }
         let ref1 = *a.r#ref[1].index(xb4 as usize);
         if a.comp_type.index(xb4 as usize).is_some() && (ref1 ^ 2) < 2 {
-            cnt.inc((ref1 - 2) as usize);
+            cnt[(ref1 - 2) as usize] += 1;
         }
     }
 
     if have_left && *l.intra.index(yb4 as usize) == 0 {
         let ref0 = *l.r#ref[0].index(yb4 as usize);
         if (ref0 ^ 2) < 2 {
-            cnt.inc((ref0 - 2) as usize);
+            cnt[(ref0 - 2) as usize] += 1;
         }
         let ref1 = *l.r#ref[1].index(yb4 as usize);
         if l.comp_type.index(yb4 as usize).is_some() && (ref1 ^ 2) < 2 {
-            cnt.inc((ref1 - 2) as usize);
+            cnt[(ref1 - 2) as usize] += 1;
         }
     }
 
-    cmp_counts(cnt.get(0), cnt.get(1))
+    cmp_counts(cnt[0], cnt[1])
 }
 
-#[inline(always)]
+#[cold]
+#[inline(never)]
 pub fn av1_get_bwd_ref_ctx(
     a: &BlockContext,
     l: &BlockContext,
@@ -518,34 +614,37 @@ pub fn av1_get_bwd_ref_ctx(
     have_top: bool,
     have_left: bool,
 ) -> u8 {
-    let mut cnt = Counts::default();
+    let mut cnt = [0; 3];
 
     if have_top && *a.intra.index(xb4 as usize) == 0 {
         let ref0 = *a.r#ref[0].index(xb4 as usize);
         if ref0 >= 4 {
-            cnt.inc((ref0 - 4) as usize);
+            cnt[(ref0 - 4) as usize] += 1;
         }
         let ref1 = *a.r#ref[1].index(xb4 as usize);
         if a.comp_type.index(xb4 as usize).is_some() && ref1 >= 4 {
-            cnt.inc((ref1 - 4) as usize);
+            cnt[(ref1 - 4) as usize] += 1;
         }
     }
 
     if have_left && *l.intra.index(yb4 as usize) == 0 {
         let ref0 = *l.r#ref[0].index(yb4 as usize);
         if ref0 >= 4 {
-            cnt.inc((ref0 - 4) as usize);
+            cnt[(ref0 - 4) as usize] += 1;
         }
         let ref1 = *l.r#ref[1].index(yb4 as usize);
         if l.comp_type.index(yb4 as usize).is_some() && ref1 >= 4 {
-            cnt.inc((ref1 - 4) as usize);
+            cnt[(ref1 - 4) as usize] += 1;
         }
     }
 
-    cmp_counts(cnt.get(0) + cnt.get(1), cnt.get(2))
+    cnt[1] += cnt[0];
+
+    cmp_counts(cnt[1], cnt[2])
 }
 
-#[inline(always)]
+#[cold]
+#[inline(never)]
 pub fn av1_get_bwd_ref_1_ctx(
     a: &BlockContext,
     l: &BlockContext,
@@ -554,34 +653,35 @@ pub fn av1_get_bwd_ref_1_ctx(
     have_top: bool,
     have_left: bool,
 ) -> u8 {
-    let mut cnt = Counts::default();
+    let mut cnt = [0; 3];
 
     if have_top && *a.intra.index(xb4 as usize) == 0 {
         let ref0 = *a.r#ref[0].index(xb4 as usize);
         if ref0 >= 4 {
-            cnt.inc((ref0 - 4) as usize);
+            cnt[(ref0 - 4) as usize] += 1;
         }
         let ref1 = *a.r#ref[1].index(xb4 as usize);
         if a.comp_type.index(xb4 as usize).is_some() && ref1 >= 4 {
-            cnt.inc((ref1 - 4) as usize);
+            cnt[(ref1 - 4) as usize] += 1;
         }
     }
 
     if have_left && *l.intra.index(yb4 as usize) == 0 {
         let ref0 = *l.r#ref[0].index(yb4 as usize);
         if ref0 >= 4 {
-            cnt.inc((ref0 - 4) as usize);
+            cnt[(ref0 - 4) as usize] += 1;
         }
         let ref1 = *l.r#ref[1].index(yb4 as usize);
         if l.comp_type.index(yb4 as usize).is_some() && ref1 >= 4 {
-            cnt.inc((ref1 - 4) as usize);
+            cnt[(ref1 - 4) as usize] += 1;
         }
     }
 
-    cmp_counts(cnt.get(0), cnt.get(1))
+    cmp_counts(cnt[0], cnt[1])
 }
 
-#[inline(always)]
+#[cold]
+#[inline(never)]
 pub fn av1_get_uni_p1_ctx(
     a: &BlockContext,
     l: &BlockContext,
@@ -590,23 +690,33 @@ pub fn av1_get_uni_p1_ctx(
     have_top: bool,
     have_left: bool,
 ) -> u8 {
-    let mut cnt = Counts::default();
+    let mut cnt = [0; 3];
 
     if have_top && *a.intra.index(xb4 as usize) == 0 {
-        cnt.inc_checked::<3>((*a.r#ref[0].index(xb4 as usize) - 1) as usize);
+        if let Some(cnt) = cnt.get_mut((*a.r#ref[0].index(xb4 as usize) - 1) as usize) {
+            *cnt += 1;
+        }
         if a.comp_type.index(xb4 as usize).is_some() {
-            cnt.inc_checked::<3>((*a.r#ref[1].index(xb4 as usize) - 1) as usize);
+            if let Some(cnt) = cnt.get_mut((*a.r#ref[1].index(xb4 as usize) - 1) as usize) {
+                *cnt += 1;
+            }
         }
     }
 
     if have_left && *l.intra.index(yb4 as usize) == 0 {
-        cnt.inc_checked::<3>((*l.r#ref[0].index(yb4 as usize) - 1) as usize);
+        if let Some(cnt) = cnt.get_mut((*l.r#ref[0].index(yb4 as usize) - 1) as usize) {
+            *cnt += 1;
+        }
         if l.comp_type.index(yb4 as usize).is_some() {
-            cnt.inc_checked::<3>((*l.r#ref[1].index(yb4 as usize) - 1) as usize);
+            if let Some(cnt) = cnt.get_mut((*l.r#ref[1].index(yb4 as usize) - 1) as usize) {
+                *cnt += 1;
+            }
         }
     }
 
-    cmp_counts(cnt.get(0), cnt.get(1) + cnt.get(2))
+    cnt[1] += cnt[2];
+
+    cmp_counts(cnt[0], cnt[1])
 }
 
 #[inline]
@@ -725,4 +835,92 @@ fn get_gmv_2d_non_identity(
         fix_int_mv_precision(&mut res);
     }
     return res;
+}
+
+#[cfg(test)]
+mod reference_votes {
+    use super::*;
+
+    fn neighbors(pos: usize) -> Vec<(bool, BlockContext)> {
+        let mut states = Vec::new();
+        let mut add = |available, intra, first, second: Option<i8>| {
+            let mut edge = BlockContext::default();
+            edge.intra.get_mut().0[pos] = u8::from(intra);
+            edge.r#ref[0].get_mut().0[pos] = first;
+            edge.r#ref[1].get_mut().0[pos] = second.unwrap_or(-1);
+            edge.comp_type.get_mut().0[pos] = second.map(|_| CompInterType::Avg);
+            states.push((available, edge));
+        };
+        // Unavailable and intra edges can have stale compound references.
+        add(false, false, -1, Some(7));
+        add(true, true, 7, Some(-1));
+        for first in 0..7 {
+            add(true, false, first, None);
+            for second in 0..7 {
+                add(true, false, first, Some(second));
+            }
+        }
+        states
+    }
+
+    #[test]
+    fn matches_each_query_for_all_neighbor_pairs() {
+        let left = neighbors(0);
+        for (have_top, a) in neighbors(31) {
+            for &(have_left, ref l) in &left {
+                let v = RefVotes::try_new(&a, l, 0, 31, have_top, have_left).unwrap();
+                let packed = [
+                    v.ref_ctx(),
+                    v.fwd_ref_ctx(),
+                    v.fwd_ref_1_ctx(),
+                    v.fwd_ref_2_ctx(),
+                    v.bwd_ref_ctx(),
+                    v.bwd_ref_1_ctx(),
+                    v.uni_p1_ctx(),
+                ];
+                let individual = [
+                    av1_get_ref_ctx(&a, l, 0, 31, have_top, have_left),
+                    av1_get_fwd_ref_ctx(&a, l, 0, 31, have_top, have_left),
+                    av1_get_fwd_ref_1_ctx(&a, l, 0, 31, have_top, have_left),
+                    av1_get_fwd_ref_2_ctx(&a, l, 0, 31, have_top, have_left),
+                    av1_get_bwd_ref_ctx(&a, l, 0, 31, have_top, have_left),
+                    av1_get_bwd_ref_1_ctx(&a, l, 0, 31, have_top, have_left),
+                    av1_get_uni_p1_ctx(&a, l, 0, 31, have_top, have_left),
+                ];
+                assert_eq!(packed, individual);
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_ids_in_any_combination_of_slots() {
+        let mut a = BlockContext::default();
+        let mut l = BlockContext::default();
+        a.comp_type.get_mut().0[0] = Some(CompInterType::Avg);
+        l.comp_type.get_mut().0[0] = Some(CompInterType::Wedge);
+        for id in i8::MIN..=i8::MAX {
+            // Two or four invalid references would clear the lowest marker bit.
+            for mask in 1..16 {
+                let refs = [1, 2, 4, 8].map(|bit| if mask & bit != 0 { id } else { 2 });
+                a.r#ref[0].get_mut().0[0] = refs[0];
+                a.r#ref[1].get_mut().0[0] = refs[1];
+                l.r#ref[0].get_mut().0[0] = refs[2];
+                l.r#ref[1].get_mut().0[0] = refs[3];
+                let v = RefVotes::try_new(&a, &l, 0, 0, true, true);
+                assert_eq!(v.is_some(), (0..7).contains(&id), "refs={refs:?}");
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "index out of bounds")]
+    fn backward_query_preserves_its_three_reference_bound() {
+        let mut a = BlockContext::default();
+        let l = BlockContext::default();
+        a.r#ref[0].get_mut().0[0] = 7;
+        let votes = RefVotes::try_new(&a, &l, 0, 0, true, false);
+        assert!(votes.is_none());
+        assert_eq!(av1_get_fwd_ref_ctx(&a, &l, 0, 0, true, false), 1);
+        av1_get_bwd_ref_ctx(&a, &l, 0, 0, true, false);
+    }
 }
