@@ -1,21 +1,20 @@
 #![deny(unsafe_code)]
 
-use std::cmp;
 use std::ffi::{c_int, c_uint};
 use std::iter::zip;
+use std::{array, cmp};
 
 use bitflags::bitflags;
 use libc::ptrdiff_t;
 
 use crate::align::{Align16, AlignedVec64};
-use crate::cdef::CdefEdgeFlags;
+use crate::cdef::{CdefBottom, CdefEdgeFlags, CdefTop};
 use crate::disjoint_mut::DisjointMut;
 use crate::include::common::bitdepth::{BitDepth, BPC};
 use crate::include::common::intops::ulog2;
 use crate::include::dav1d::headers::Rav1dPixelLayout;
 use crate::include::dav1d::picture::{PixelBlocks, Rav1dPictureDataComponentOffset};
 use crate::internal::{Rav1dContext, Rav1dFrameData, Rav1dTaskContext};
-use crate::pic_or_buf::PicOrBuf;
 use crate::strided::{Strided as _, WithStride};
 use crate::with_offset::WithOffset;
 
@@ -239,6 +238,50 @@ pub(crate) fn rav1d_cdef_brow<BD: BitDepth>(
                 UvRows::I444(uv_ptrs.map(|ptr| ptr.rows::<BD>(8, y_w).blocks()))
             }
         };
+
+        // The rows above and below this row of blocks, at `bx == 0`.
+        // They are in the same buffers for the whole row,
+        // so only an offset has to be added for each block.
+        let top_bottom: [(CdefTop, CdefBottom); 3] = array::from_fn(|pl| {
+            let (stride, height, line) = match pl {
+                0 => (y_stride, 8, sby * 4),
+                _ => (uv_stride, 8 >> ss_ver, sby * 8),
+            };
+            let cdef_line = |offset| WithOffset {
+                data: &f.lf.cdef_line_buf,
+                offset,
+            };
+            let lr_line = |offset| WithOffset {
+                data: &f.lf.lr_line_buf,
+                offset,
+            };
+
+            let top = cdef_line(f.lf.cdef_line[tf as usize][pl])
+                + have_tt as isize * line as isize * stride;
+            let bottom = WithOffset::pic(ptrs[pl] + (height * stride));
+            if !have_tt {
+                (top, bottom)
+            } else if sbrow_start && by == by_start {
+                let top = if resize {
+                    cdef_line(f.lf.cdef_lpf_line[pl]) + ((sby - 1) * 4) as isize * stride
+                } else {
+                    lr_line(f.lf.lr_lpf_line[pl]) + (sby * (4 << sb128) - 4) as isize * stride
+                };
+                (top, bottom)
+            } else if !sbrow_start && by + 2 >= by_end {
+                let bottom = if resize {
+                    cdef_line(f.lf.cdef_lpf_line[pl]) + (sby * 4 + 2) as isize * stride
+                } else {
+                    let line = sby * (4 << sb128) + 4 * sb128 as c_int + 2;
+                    lr_line(f.lf.lr_lpf_line[pl]) + line as isize * stride
+                };
+                let bottom = bottom.map(|buf| WithStride { buf, stride });
+                (top, WithOffset::buf(bottom))
+            } else {
+                (top, bottom)
+            }
+        });
+
         edges.remove(CdefEdgeFlags::HAVE_LEFT);
         edges.insert(CdefEdgeFlags::HAVE_RIGHT);
         let mut prev_flag = Backup2x8Flags::empty();
@@ -362,93 +405,22 @@ pub(crate) fn rav1d_cdef_brow<BD: BitDepth>(
                             0
                         };
 
-                        let top_bot = if !have_tt {
-                            None
-                        } else if sbrow_start && by == by_start {
-                            let top = if resize {
-                                WithOffset {
-                                    data: &f.lf.cdef_line_buf,
-                                    offset: f.lf.cdef_lpf_line[0],
-                                } + ((sby - 1) * 4) as isize * y_stride
-                                    + (bx * 4) as isize
-                            } else {
-                                WithOffset {
-                                    data: &f.lf.lr_line_buf,
-                                    offset: f.lf.lr_lpf_line[0],
-                                } + (sby * (4 << sb128) - 4) as isize * y_stride
-                                    + (bx * 4) as isize
-                            };
-                            let bottom = bptrs[0] + (8 * y_stride);
-                            Some((top, WithOffset::pic(bottom)))
-                        } else if !sbrow_start && by + 2 >= by_end {
-                            let top = WithOffset {
-                                data: &f.lf.cdef_line_buf,
-                                offset: f.lf.cdef_line[tf as usize][0],
-                            } + (sby * 4) as isize * y_stride
-                                + (bx * 4) as isize;
-                            let buf = if resize {
-                                WithOffset {
-                                    data: &f.lf.cdef_line_buf,
-                                    offset: f.lf.cdef_lpf_line[0],
-                                } + (sby * 4 + 2) as isize * y_stride
-                                    + (bx * 4) as isize
-                            } else {
-                                let line = sby * (4 << sb128) + 4 * sb128 as c_int + 2;
-                                WithOffset {
-                                    data: &f.lf.lr_line_buf,
-                                    offset: f.lf.lr_lpf_line[0],
-                                } + line as isize * y_stride
-                                    + (bx * 4) as isize
-                            };
-                            Some((
-                                top,
-                                WithOffset {
-                                    data: PicOrBuf::Buf(WithStride {
-                                        buf: buf.data,
-                                        stride: y_stride,
-                                    }),
-                                    offset: buf.offset,
-                                },
-                            ))
+                        // Without a primary strength, there is no direction, either.
+                        let (adj_y_pri_lvl, y_dir) = if y_pri_lvl != 0 {
+                            (adjust_strength(y_pri_lvl, variance), dir)
                         } else {
-                            None
+                            (0, 0)
                         };
-
-                        let (top, bot) = top_bot.unwrap_or_else(|| {
-                            let top = WithOffset {
-                                data: &f.lf.cdef_line_buf,
-                                offset: f.lf.cdef_line[tf as usize][0],
-                            } + have_tt as isize * (sby * 4) as isize * y_stride
-                                + (bx * 4) as isize;
-                            let bottom = bptrs[0] + (8 * y_stride);
-                            (top, WithOffset::pic(bottom))
-                        });
-
-                        if y_pri_lvl != 0 {
-                            let adj_y_pri_lvl = adjust_strength(y_pri_lvl, variance);
-                            if adj_y_pri_lvl != 0 || y_sec_lvl != 0 {
-                                cdef_fb_y.call::<BD>(
-                                    bptrs[0],
-                                    &lr_bak[bit as usize][0],
-                                    top,
-                                    bot,
-                                    adj_y_pri_lvl,
-                                    y_sec_lvl,
-                                    dir,
-                                    damping,
-                                    edges,
-                                    bd,
-                                );
-                            }
-                        } else if y_sec_lvl != 0 {
+                        if adj_y_pri_lvl != 0 || y_sec_lvl != 0 {
+                            let (top, bottom) = top_bottom[0];
                             cdef_fb_y.call::<BD>(
                                 bptrs[0],
                                 &lr_bak[bit as usize][0],
-                                top,
-                                bot,
-                                0,
+                                top + x_off as usize,
+                                bottom + x_off as usize,
+                                adj_y_pri_lvl,
                                 y_sec_lvl,
-                                0,
+                                y_dir,
                                 damping,
                                 edges,
                                 bd,
@@ -462,74 +434,12 @@ pub(crate) fn rav1d_cdef_brow<BD: BitDepth>(
                                 0
                             };
                             for pl in 1..=2 {
-                                let top_bot = if !have_tt {
-                                    None
-                                } else if sbrow_start && by == by_start {
-                                    let top = if resize {
-                                        WithOffset {
-                                            data: &f.lf.cdef_line_buf,
-                                            offset: f.lf.cdef_lpf_line[pl],
-                                        } + ((sby - 1) * 4) as isize * uv_stride
-                                            + (bx * 4 >> ss_hor) as isize
-                                    } else {
-                                        let line = sby * (4 << sb128) - 4;
-                                        WithOffset {
-                                            data: &f.lf.lr_line_buf,
-                                            offset: f.lf.lr_lpf_line[pl],
-                                        } + line as isize * uv_stride
-                                            + (bx * 4 >> ss_hor) as isize
-                                    };
-                                    let bottom = bptrs[pl] + ((8 >> ss_ver) * uv_stride);
-                                    Some((top, WithOffset::pic(bottom)))
-                                } else if !sbrow_start && by + 2 >= by_end {
-                                    let top = WithOffset {
-                                        data: &f.lf.cdef_line_buf,
-                                        offset: f.lf.cdef_line[tf as usize][pl],
-                                    } + (sby * 8) as isize * uv_stride
-                                        + (bx * 4 >> ss_hor) as isize;
-                                    let buf = if resize {
-                                        WithOffset {
-                                            data: &f.lf.cdef_line_buf,
-                                            offset: f.lf.cdef_lpf_line[pl],
-                                        } + (sby * 4 + 2) as isize * uv_stride
-                                            + (bx * 4 >> ss_hor) as isize
-                                    } else {
-                                        let line = sby * (4 << sb128) + 4 * sb128 as c_int + 2;
-                                        WithOffset {
-                                            data: &f.lf.lr_line_buf,
-                                            offset: f.lf.lr_lpf_line[pl],
-                                        } + line as isize * uv_stride
-                                            + (bx * 4 >> ss_hor) as isize
-                                    };
-                                    Some((
-                                        top,
-                                        WithOffset {
-                                            data: PicOrBuf::Buf(WithStride {
-                                                buf: buf.data,
-                                                stride: uv_stride,
-                                            }),
-                                            offset: buf.offset,
-                                        },
-                                    ))
-                                } else {
-                                    None
-                                };
-
-                                let (top, bot) = top_bot.unwrap_or_else(|| {
-                                    let top = WithOffset {
-                                        data: &f.lf.cdef_line_buf,
-                                        offset: f.lf.cdef_line[tf as usize][pl],
-                                    } + have_tt as isize * (sby * 8) as isize * uv_stride
-                                        + (bx * 4 >> ss_hor) as isize;
-                                    let bottom = bptrs[pl] + ((8 >> ss_ver) * uv_stride);
-                                    (top, WithOffset::pic(bottom))
-                                });
-
+                                let (top, bottom) = top_bottom[pl];
                                 cdef_fb_uv.call::<BD>(
                                     bptrs[pl],
                                     &lr_bak[bit as usize][pl],
-                                    top,
-                                    bot,
+                                    top + (x_off >> ss_hor) as usize,
+                                    bottom + (x_off >> ss_hor) as usize,
                                     uv_pri_lvl.into(),
                                     uv_sec_lvl,
                                     uvdir,
