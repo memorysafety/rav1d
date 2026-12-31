@@ -10,6 +10,7 @@ use libc::ptrdiff_t;
 use crate::align::{Align16, AlignedVec64};
 use crate::cdef::{CdefBottom, CdefEdgeFlags, CdefTop};
 use crate::disjoint_mut::DisjointMut;
+use crate::include::common::attributes::cold_path;
 use crate::include::common::bitdepth::{BitDepth, BPC};
 use crate::include::common::intops::ulog2;
 use crate::include::dav1d::headers::Rav1dPixelLayout;
@@ -396,6 +397,8 @@ pub(crate) fn rav1d_cdef_brow<BD: BitDepth>(
                                 x_off + 8,
                                 flag,
                             );
+                        } else {
+                            cold_path();
                         }
 
                         let mut variance = 0;

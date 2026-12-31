@@ -14,3 +14,8 @@ pub fn clz(mask: c_uint) -> c_int {
 pub fn clzll(mask: c_ulonglong) -> c_int {
     mask.leading_zeros() as i32
 }
+
+/// Marks the calling branch as rarely taken, keeping it out of the hot path's layout.
+#[cold]
+#[inline]
+pub fn cold_path() {}

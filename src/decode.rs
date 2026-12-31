@@ -26,14 +26,14 @@ use crate::env::{
 };
 use crate::error::{Rav1dError, Rav1dResult};
 use crate::extensions::OptionError as _;
-use crate::include::common::attributes::ctz;
+use crate::include::common::attributes::{cold_path, ctz};
 use crate::include::common::bitdepth::BPC;
 use crate::include::common::intops::{apply_sign64, clip, clip_u8, iclip};
 use crate::include::dav1d::common::Rav1dDataProps;
 use crate::include::dav1d::headers::{
     Rav1dFilterMode, Rav1dFrameHeader, Rav1dFrameHeaderTiling, Rav1dPixelLayout,
-    Rav1dRestorationType, Rav1dSequenceHeader, Rav1dTxfmMode, Rav1dWarpedMotionParams,
-    Rav1dWarpedMotionType, SgrIdx, RAV1D_PRIMARY_REF_NONE,
+    Rav1dRestorationType, Rav1dSegmentationData, Rav1dSequenceHeader, Rav1dTxfmMode,
+    Rav1dWarpedMotionParams, Rav1dWarpedMotionType, SgrIdx, RAV1D_PRIMARY_REF_NONE,
 };
 use crate::include::dav1d::picture::Rav1dPicture;
 use crate::internal::{
@@ -1061,11 +1061,6 @@ fn obmc_lowest_px(
     }
 }
 
-/// Marks the calling branch as rarely taken, keeping it out of the hot path's layout.
-#[cold]
-#[inline]
-fn cold_path() {}
-
 /// Call `f` out of line.
 ///
 /// For keeping a sizable, self-contained path of a large `fn`
@@ -1252,6 +1247,23 @@ fn decode_b_second_pass(
     Ok(())
 }
 
+/// Look up a feature of the current segment, or get the `default` without segmentation,
+/// which is what most streams are like.
+#[inline(always)]
+fn seg_feature<T>(
+    seg: Option<&Rav1dSegmentationData>,
+    default: T,
+    feature: impl FnOnce(&Rav1dSegmentationData) -> T,
+) -> T {
+    match seg {
+        Some(seg) => {
+            cold_path();
+            feature(seg)
+        }
+        None => default,
+    }
+}
+
 /// Dispatch to [`decode_b_first_pass`] or [`decode_b_second_pass`].
 ///
 /// This is kept tiny and the passes out of line so that
@@ -1435,7 +1447,7 @@ fn decode_b_first_pass(
     }
 
     // skip
-    if b.skip_mode != 0 || seg.map(|seg| seg.skip != 0).unwrap_or(false) {
+    if b.skip_mode != 0 || seg_feature(seg, false, |seg| seg.skip != 0) {
         b.skip = 1;
     } else {
         let sctx = *ta.skip.index(bx4 as usize) + *t.l.skip.index(by4 as usize);
@@ -1447,11 +1459,10 @@ fn decode_b_first_pass(
     }
 
     // segment_id
-    if frame_hdr.segmentation.enabled != 0
-        && frame_hdr.segmentation.update_map != 0
-        && frame_hdr.segmentation.seg_data.preskip == 0
-    {
+    if frame_hdr.segmentation.enabled != 0 && {
         cold_path();
+        frame_hdr.segmentation.update_map != 0 && frame_hdr.segmentation.seg_data.preskip == 0
+    } {
         if b.skip == 0 && frame_hdr.segmentation.temporal != 0 && {
             let index = *ta.seg_pred.index(bx4 as usize) + *t.l.seg_pred.index(by4 as usize);
             seg_pred = rav1d_msac_decode_bool_adapt(
@@ -1512,6 +1523,7 @@ fn decode_b_first_pass(
         let cdef_idx = &lf_mask.cdef_idx;
         let cur_idx = t.cur_sb_cdef_idx + idx;
         if cdef_idx[cur_idx].get() == -1 {
+            cold_path(); // Once per 64x64 pixels.
             let v = rav1d_msac_decode_bools(&mut ts_c.msac, frame_hdr.cdef.n_bits) as i8;
             cdef_idx[cur_idx].set(v);
             if bw4 > 16 {
@@ -1536,7 +1548,8 @@ fn decode_b_first_pass(
 
     // delta-q/lf
     let not_sb128 = (seq_hdr.sb128 == 0) as c_int;
-    if t.b.x & (31 >> not_sb128) == 0 && t.b.y & (31 >> not_sb128) == 0 {
+    if (t.b.x | t.b.y) & (31 >> not_sb128) == 0 {
+        cold_path(); // Once per superblock.
         let prev_qidx = ts.last_qidx.get();
         let have_delta_q = frame_hdr.delta.q.present != 0
             && (bs
@@ -1639,8 +1652,10 @@ fn decode_b_first_pass(
     let intra = if b.skip_mode != 0 {
         false
     } else if frame_hdr.frame_type.is_inter_or_switch() {
-        if let Some(seg) = seg.filter(|seg| seg.r#ref >= 0 || seg.globalmv != 0) {
-            seg.r#ref == 0
+        if let Some(intra) = seg_feature(seg, None, |seg| {
+            (seg.r#ref >= 0 || seg.globalmv != 0).then_some(seg.r#ref == 0)
+        }) {
+            intra
         } else {
             let ictx = get_intra_ctx(&ta, &t.l, by4, bx4, have_top, have_left);
             let intra =
@@ -1694,6 +1709,7 @@ fn decode_b_first_pass(
         let cfl_alpha;
         if has_chroma {
             let cfl_allowed = if frame_hdr.segmentation.lossless[b.seg_id.get()] {
+                cold_path();
                 cbw4 == 1 && cbh4 == 1
             } else {
                 (CFL_ALLOWED_MASK & (1 << bs as u8)) != 0
@@ -1899,6 +1915,7 @@ fn decode_b_first_pass(
         }
 
         let tx = if frame_hdr.segmentation.lossless[b.seg_id.get()] {
+            cold_path();
             b.uvtx = TxfmSize::S4x4;
             b.uvtx
         } else {
@@ -1951,7 +1968,10 @@ fn decode_b_first_pass(
         if frame_hdr.loopfilter.level_y != [0, 0] {
             let lflvl = match ts.lflvl.get() {
                 TileStateRef::Frame => &f.lf.lvl,
-                TileStateRef::Local => &*ts.lflvlmem.try_read().unwrap(),
+                TileStateRef::Local => {
+                    cold_path();
+                    &*ts.lflvlmem.try_read().unwrap()
+                }
             };
             let mut a_uv_guard;
             let mut l_uv_guard;
@@ -2238,10 +2258,9 @@ fn decode_b_first_pass(
 
         let is_comp = if b.skip_mode != 0 {
             true
-        } else if seg
-            .map(|seg| seg.r#ref == -1 && seg.globalmv == 0 && seg.skip == 0)
-            .unwrap_or(true)
-            && frame_hdr.switchable_comp_refs != 0
+        } else if seg_feature(seg, true, |seg| {
+            seg.r#ref == -1 && seg.globalmv == 0 && seg.skip == 0
+        }) && frame_hdr.switchable_comp_refs != 0
             && cmp::min(bw4, bh4) > 1
         {
             let ctx = get_comp_ctx(ta, &t.l, by4, bx4, have_top, have_left);
@@ -2675,10 +2694,14 @@ fn decode_b_first_pass(
             }
         } else {
             // ref
-            let ref0 = if let Some(seg) = seg.filter(|seg| seg.r#ref > 0) {
-                seg.r#ref as i8 - 1
-            } else if let Some(_) = seg.filter(|seg| seg.globalmv != 0 || seg.skip != 0) {
-                0
+            let ref0 = if let Some(ref0) = seg_feature(seg, None, |seg| {
+                if seg.r#ref > 0 {
+                    Some(seg.r#ref as i8 - 1)
+                } else {
+                    (seg.globalmv != 0 || seg.skip != 0).then_some(0)
+                }
+            }) {
+                ref0
             } else {
                 let ref_votes = RefVotes::try_new(ta, &t.l, by4, bx4, have_top, have_left);
                 let ctx1 = ref_votes.map_or_else(
@@ -2747,7 +2770,7 @@ fn decode_b_first_pass(
             let mut n_mvs = 0;
 
             // Segment features can force GLOBALMV without any mode symbols.
-            let forced = seg.is_some_and(|s| s.skip != 0 || s.globalmv != 0);
+            let forced = seg_feature(seg, false, |seg| seg.skip != 0 || seg.globalmv != 0);
             let debug = debug_block_info!(f, t.b);
             let mut inter_mode = GLOBALMV;
             if !forced || debug {
@@ -3146,12 +3169,16 @@ fn decode_b_first_pass(
             let mut ytx = max_ytx;
             let mut uvtx = b.uvtx;
             if frame_hdr.segmentation.lossless[b.seg_id.get()] {
+                cold_path();
                 ytx = TxfmSize::S4x4;
                 uvtx = TxfmSize::S4x4;
             }
             let lflvl = match ts.lflvl.get() {
                 TileStateRef::Frame => &f.lf.lvl,
-                TileStateRef::Local => &*ts.lflvlmem.try_read().unwrap(),
+                TileStateRef::Local => {
+                    cold_path();
+                    &*ts.lflvlmem.try_read().unwrap()
+                }
             };
             let mut a_uv_guard;
             let mut l_uv_guard;
@@ -3232,8 +3259,10 @@ fn decode_b_first_pass(
     }
 
     // update contexts
-    if frame_hdr.segmentation.enabled != 0 && frame_hdr.segmentation.update_map != 0 {
+    if frame_hdr.segmentation.enabled != 0 && {
         cold_path();
+        frame_hdr.segmentation.update_map != 0
+    } {
         // Need checked casts here because we're using `from_raw_parts_mut` and an overflow would be UB.
         let [by, bx, bh4, bw4] = [t.b.y, t.b.x, bh4, bw4].map(|it| usize::try_from(it).unwrap());
         let b4_stride = usize::try_from(f.b4_stride).unwrap();
@@ -3591,15 +3620,16 @@ fn decode_sb<P: FrameThreadPass>(
                 DAV1D_PARTITION_TYPE_COUNT[bl as usize].into(),
             ) as usize)
             .expect("valid variant");
-            if f.cur.p.layout == Rav1dPixelLayout::I422
-                && matches!(
+            if f.cur.p.layout == Rav1dPixelLayout::I422 && {
+                cold_path();
+                matches!(
                     bp,
                     BlockPartition::V
                         | BlockPartition::V4
                         | BlockPartition::LeftSplit
                         | BlockPartition::RightSplit
                 )
-            {
+            } {
                 return Err(());
             }
             if debug_block_info!(f, t.b) {

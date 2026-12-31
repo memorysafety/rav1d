@@ -14,6 +14,7 @@ use crate::ctx::CaseSet;
 use crate::disjoint_mut::{AsMutPtr, DisjointMut};
 use crate::env::get_uv_inter_txtp;
 use crate::in_range::InRange;
+use crate::include::common::attributes::cold_path;
 use crate::include::common::bitdepth::{AsPrimitive, BitDepth, ToPrimitive, BPC};
 use crate::include::common::dump::{ac_dump, coef_dump, hex_dump, hex_dump_pic};
 use crate::include::common::intops::{apply_sign64, clip, ulog2};
@@ -419,6 +420,7 @@ fn decode_coefs<BD: BitDepth>(
     use Av1BlockIntraInter::*;
     *txtp = match &b.ii {
         _ if lossless => {
+            cold_path();
             assert!(t_dim.max == TxfmSize::S4x4 as _);
             WHT_WHT
         }
@@ -1039,6 +1041,7 @@ fn decode_coefs<BD: BitDepth>(
         dc_sign_level = (dc_sign - 1 & 2 << 6) as c_uint;
 
         if let Some(qm_tbl) = qm_tbl {
+            cold_path();
             dc_dq = dc_dq * qm_tbl[0] as c_int + 16 >> 5;
 
             if dc_tok == 15 {
@@ -1067,6 +1070,7 @@ fn decode_coefs<BD: BitDepth>(
         } else {
             // non-qmatrix is the common case and allows for additional optimizations
             if dc_tok == 15 {
+                cold_path();
                 dc_tok = (read_golomb(&mut ts_c.msac)).wrapping_add(15);
                 if dbg {
                     println!(
@@ -1696,7 +1700,8 @@ fn mc<BD: BitDepth>(
     refidx: usize,
     filter_2d: Filter2d,
 ) -> Result<(), ()> {
-    if refp.p.p.w != f.cur.p.w || refp.p.p.h != f.cur.p.h {
+    if (refp.p.p.w != f.cur.p.w) | (refp.p.p.h != f.cur.p.h) {
+        cold_path();
         return mc_scaled::<BD>(
             f, emu_edge, b, dst, bw4, bh4, bx, by, pl, mv, refp, refidx, filter_2d,
         );
@@ -1712,9 +1717,12 @@ fn mc<BD: BitDepth>(
         (1, 1) => mc_unscaled::<BD>(
             f, emu_edge, dst, bw4, bh4, bx, by, pl, mv, refp, filter_2d, 1, 1,
         ),
-        _ => mc_unscaled_generic::<BD>(
-            f, emu_edge, dst, bw4, bh4, bx, by, pl, mv, refp, filter_2d, ss_hor, ss_ver,
-        ),
+        _ => {
+            cold_path();
+            mc_unscaled_generic::<BD>(
+                f, emu_edge, dst, bw4, bh4, bx, by, pl, mv, refp, filter_2d, ss_hor, ss_ver,
+            )
+        }
     }
     Ok(())
 }
@@ -1778,6 +1786,7 @@ fn mc_unscaled<BD: BitDepth>(
         w = f.cur.p.w + ss_hor >> ss_hor;
         h = f.cur.p.h + ss_ver >> ss_ver;
     } else {
+        cold_path();
         w = f.bw * 4 >> ss_hor;
         h = f.bh * 4 >> ss_ver;
     }
@@ -1791,6 +1800,7 @@ fn mc_unscaled<BD: BitDepth>(
         | (dx + w_blk + mx_nz * 4 > w)
         | (dy + h_blk + my_nz * 4 > h)
     {
+        cold_path();
         let emu_edge_buf = emu_edge.buf_mut::<BD>();
         f.dsp.mc.emu_edge.call::<BD>(
             (bw4 * h_mul + (mx != 0) as c_int * 7) as intptr_t,
@@ -1948,7 +1958,10 @@ fn obmc<BD: BitDepth>(
     match (ss_hor, ss_ver) {
         (0, 0) => obmc_inner::<BD>(f, t, dst, b_dim, pl, bx4, by4, w4, h4, 0, 0),
         (1, 1) => obmc_inner::<BD>(f, t, dst, b_dim, pl, bx4, by4, w4, h4, 1, 1),
-        _ => obmc_inner_generic::<BD>(f, t, dst, b_dim, pl, bx4, by4, w4, h4, ss_hor, ss_ver),
+        _ => {
+            cold_path();
+            obmc_inner_generic::<BD>(f, t, dst, b_dim, pl, bx4, by4, w4, h4, ss_hor, ss_ver)
+        }
     }
 }
 
@@ -2311,6 +2324,7 @@ fn recon_b_intra<BD: BitDepth>(
         let sub_ch4 = cmp::min(ch4, init_y + 16 >> ss_ver);
         for init_x in (0..w4).step_by(16) {
             if intra.pal_sz[0] != 0 {
+                cold_path();
                 let y_dst = &cur_data[0];
                 let y_dst = y_dst.with_offset::<BD>()
                     + 4 * (t.b.y as isize * y_dst.pixel_stride::<BD>() + t.b.x as isize);
@@ -2659,6 +2673,7 @@ fn recon_b_intra<BD: BitDepth>(
                     }
                 }
             } else if intra.pal_sz[1] != 0 {
+                cold_path();
                 let uv_dstoff = 4
                     * ((t.b.x >> ss_hor) as isize
                         + (t.b.y >> ss_ver) as isize * BD::pxstride(f.cur.stride[1]));
@@ -3081,6 +3096,7 @@ fn recon_b_inter<BD: BitDepth>(
     let frame_hdr = f.frame_hdr();
     if frame_hdr.frame_type.is_key_or_intra() {
         // intrabc
+        cold_path();
         assert!(!frame_hdr.size.super_res.enabled);
         recon_b_inter_intrabc::<BD>(
             f, t, cur_data, y_dst, uvdstoff, bw4, bh4, ss_hor, ss_ver, has_chroma, inter,
